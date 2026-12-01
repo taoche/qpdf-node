@@ -41,6 +41,18 @@ function npm(args, cwd) {
   });
 }
 
+/** Package names under `modulesDirectory`, scoped ones as `@scope/name`; an empty scope directory counts for nothing. */
+function installedPackageNames(modulesDirectory) {
+  return readdirSync(modulesDirectory)
+    .filter((name) => !name.startsWith("."))
+    .flatMap((name) =>
+      name.startsWith("@")
+        ? readdirSync(join(modulesDirectory, name)).map((child) => `${name}/${child}`)
+        : [name],
+    )
+    .sort();
+}
+
 /** Packs `directory` and returns the tarball path and the `npm pack --json` entry. */
 function pack(directory, tarballDirectory, cwd) {
   const [packed] = JSON.parse(
@@ -147,7 +159,7 @@ try {
   assert.ok(!existsSync(join(installedRoot, "build")), "the root package must not ship build/");
   assert.ok(!existsSync(join(installedRoot, "native")), "the root package must not ship native/");
   assert.deepEqual(
-    readdirSync(join(project, "node_modules")).filter((name) => !name.startsWith(".")),
+    installedPackageNames(join(project, "node_modules")),
     ["qpdf-node", platformManifest.name].sort(),
     "only the root and the platform package are installed",
   );
