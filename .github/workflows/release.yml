@@ -9,7 +9,7 @@
 #     of all six packages. Nothing is published and no npm credentials are used.
 #
 # The runner for each target must match scripts/release-lib.mjs
-# (`node scripts/verify-release.mjs` checks this). See README.md, "Releasing".
+# (`node scripts/verify-release.mjs` checks this). See docs/development.md, "Releasing".
 name: Release
 
 on:
@@ -203,6 +203,37 @@ jobs:
           # Empty when the repository uses npm trusted publishing instead of a token.
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: node scripts/publish-packages.mjs --dir build/npm
+
+  # The GitHub release for the tag: install line, the published packages and the
+  # commits since the previous version tag. Skipped when the release is re-run
+  # after it already exists.
+  github-release:
+    name: GitHub release
+    if: github.event_name == 'push'
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "Release $GITHUB_REF_NAME already exists."
+            exit 0
+          fi
+          node scripts/release-notes.mjs "$GITHUB_REF_NAME" > release-notes.md
+          prerelease=""
+          case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file release-notes.md --verify-tag $prerelease
 
   # WebAssembly is built and smoke-tested under Node.js, then offered as a
   # workflow artifact only. It is not published, no npm package depends on it, and

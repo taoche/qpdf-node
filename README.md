@@ -217,9 +217,9 @@ synchronous and in memory (no file-system operations). See
 
 ## Contributing and maintainers
 
-Building from source, tests, repository layout and the release procedure are documented in
-[docs/development.md](https://github.com/taoche/qpdf-node/blob/main/docs/development.md) and
-[docs/releasing.md](https://github.com/taoche/qpdf-node/blob/main/docs/releasing.md).
+Building from source, tests, repository layout and how releases are cut are documented in
+[docs/development.md](https://github.com/taoche/qpdf-node/blob/main/docs/development.md). Release
+notes for each version are on the [GitHub releases](https://github.com/taoche/qpdf-node/releases) page.
 
 ## License
 

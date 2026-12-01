@@ -3,7 +3,7 @@
 ## Building from source
 
 Developed and verified on macOS arm64 (Apple Clang 21, CMake 3.29.5, Node 24.14). Linux and Windows
-builds are done by the release workflow (see [releasing.md](releasing.md)).
+builds are done by the release workflow (see [Releasing](#releasing)).
 
 Requirements: Node.js 20 or newer, [pnpm](https://pnpm.io) 10, [CMake](https://cmake.org) 3.20 or
 newer, a C++20 compiler, and network access at configure time
@@ -76,3 +76,39 @@ At load time the addon is looked up in this order:
 
 A file that exists but fails to load is reported as is, and an unsupported platform gets an error
 that lists the supported packages.
+
+## Releasing
+
+A release is six packages at one version: the root `qpdf-node` (JavaScript only) and five platform
+packages that each hold one addon, `qpdf-node-darwin-arm64`, `qpdf-node-darwin-x64`,
+`qpdf-node-linux-x64-gnu`, `qpdf-node-linux-arm64-gnu` and `@taoche/qpdf-node-win32-x64-msvc`. The
+Windows package is scoped because npm rejects the unscoped name (HTTP 403, "Package name triggered
+spam detection").
+
+1. Bump `version` in `packages/node/package.json` **and** `project(... VERSION ...)` in
+   `CMakeLists.txt`; `pnpm verify:release` checks that they agree with the platform table, the tag and
+   the workflow.
+2. Run the workflow by hand on the branch (`gh workflow run release.yml --ref <branch>`). It builds
+   and smoke-tests every platform and ends with `npm publish --dry-run`, which does not skip a version
+   that is already on the registry, so it fails on a package that was published by hand.
+3. Merge, then push the tag `vX.Y.Z`. `release.yml` builds, tests, publishes the platform packages,
+   then `qpdf-node`, and finally creates the GitHub release from `scripts/release-notes.mjs`: the
+   install line, the published packages and the commits since the previous tag. A version with a
+   prerelease suffix (`0.4.0-rc.1`) is published under the `next` dist-tag and marked as a
+   prerelease.
+
+Never move or re-push a tag that has run: if a release fails before anything is published, fix it and
+cut the next patch version. If a publish fails part-way, re-run only the failed job
+(`gh run rerun <run-id> --failed`); versions already on the registry are skipped. The registry can take
+a few minutes to list a new version, so `npm view` may answer 404 right after a green run.
+
+Packages publish through npm trusted publishing (owner `taoche`, repository `qpdf-node`, workflow
+`release.yml`, no environment); no token is stored. A package without a trusted publisher fails with
+`ENEEDAUTH` while the others in the same run publish. A trusted publisher can only be added to a
+package that exists, so the first version of any new package name is published by hand
+(`gh run download <dry-run-id> -n npm-packages`, then `npm publish <dir> --access public`), and the
+trusted publisher is added before CI publishes it again.
+
+The `test-artifacts` matrix in `release.yml` names each platform package's staged directory
+(`package:`); a platform whose package is not called `qpdf-node-<target>` needs its entry there as well
+as in `scripts/release-lib.mjs`.
