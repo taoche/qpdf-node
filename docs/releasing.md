@@ -1,7 +1,8 @@
 # Releasing
 
-> **Status: 0.3.0 is the next release.** Since 0.2.4 all six packages are published by CI. The Windows
-> package is `@taoche/qpdf-node-win32-x64-msvc` because npm rejects the unscoped name on first publish.
+> **Status: 0.3.0 is the latest release.** All six packages are published by CI with npm trusted
+> publishing and provenance. The Windows package is `@taoche/qpdf-node-win32-x64-msvc`, because npm
+> rejects the unscoped name `qpdf-node-win32-x64-msvc` ("Package name triggered spam detection").
 
 Six packages, all at the same version: the five platform packages of the
 [table below](#platform-runners) and the root `qpdf-node`. The root lists every platform package in
@@ -23,7 +24,9 @@ resolve them). Published packages are instead staged by checked-in scripts into 
 | `pnpm publish:packages [--dir build/npm] [--dry-run]`       | Publishes the five platform packages first and `qpdf-node` last; skips versions already on the registry.                                                                       |
 
 To cut a release: bump `version` in `packages/node/package.json` **and** `project(... VERSION ...)` in
-`CMakeLists.txt`, merge, then push the tag `vX.Y.Z`. The workflow `release.yml` then:
+`CMakeLists.txt`, run the workflow by hand on the branch (a dry run, below), merge, then push the
+tag `vX.Y.Z`. Never move or re-push a tag that has run: if the release fails before anything is
+published, fix it and cut the next patch version. The workflow `release.yml` then:
 
 1. `prepare`: `pnpm check` and `verify:release`.
 2. `build-native` (one job per platform, in parallel): `pnpm build`, `pnpm test` against the built
@@ -35,13 +38,22 @@ To cut a release: bump `version` in `packages/node/package.json` **and** `projec
    package layout and the loader on each supported runner, not just the build.
 5. `publish`: publishes the five platform packages, then `qpdf-node`. A failure in any earlier job
    stops the release before anything is published. If a publish fails part-way, fix the cause and
-   re-run the job: versions already published are skipped. Versions with a prerelease suffix
-   (`0.3.0-rc.1`) are published under the `next` dist-tag.
+   re-run only the failed job (`gh run rerun <run-id> --failed`): versions already published are
+   skipped. Versions with a prerelease suffix (`0.3.0-rc.1`) are published under the `next`
+   dist-tag. The registry can take a few minutes to list a new version, so `npm view` may answer
+   404 right after a green run.
 6. `wasm-build` runs independently (see [webassembly.md](webassembly.md)); it is not part of
    the npm packages.
 
-Running the workflow by hand (Actions, "Run workflow") does steps 1-4 and `npm publish --dry-run` of
-all six packages. It publishes nothing and needs no npm credentials.
+Running the workflow by hand (Actions, "Run workflow" or `gh workflow run release.yml --ref <branch>`)
+does steps 1-4 and `npm publish --dry-run` of all six packages. It publishes nothing and needs no
+npm credentials. Its dry run does not skip versions already on the registry, so it fails on a package
+whose version was published by hand (see below); that failure is expected and comes after every
+build and smoke test has passed.
+
+The `test-artifacts` matrix carries the staged directory of each platform package (`package:`). The
+Windows package lives under `build/npm/@taoche/`, so a new platform whose package name is not
+`qpdf-node-<target>` needs its entry there as well as in `scripts/release-lib.mjs`.
 
 The staged `repository`, `homepage` and `bugs` fields point at `taoche/qpdf-node`
 (`QPDF_NODE_REPOSITORY_URL` or `GITHUB_REPOSITORY` overrides `repository`). npm provenance requires the
@@ -49,19 +61,18 @@ published `repository` to match the repository that runs the workflow.
 
 ## Platform runners
 
-| Platform package                   | OS / CPU             | Built on GitHub runner | Notes                                               |
-| ---------------------------------- | -------------------- | ---------------------- | --------------------------------------------------- |
-| `qpdf-node-darwin-arm64`           | macOS, Apple silicon | `macos-15`             | Locally built and tested. Minimum macOS 12.         |
-| `qpdf-node-darwin-x64`             | macOS, Intel         | `macos-15-intel`       | Built by CI only. Minimum macOS 12.                 |
-| `qpdf-node-linux-x64-gnu`          | Linux x64, glibc     | `ubuntu-22.04`         | Built by CI only. glibc 2.35 or newer.              |
-| `qpdf-node-linux-arm64-gnu`        | Linux arm64, glibc   | `ubuntu-22.04-arm`     | Built by CI only. glibc 2.35 or newer.              |
-| `@taoche/qpdf-node-win32-x64-msvc` | Windows x64          | `windows-2022`         | Built by CI only. Needs the Microsoft VC++ runtime. |
+| Platform package                   | OS / CPU             | Built on GitHub runner | Notes                                       |
+| ---------------------------------- | -------------------- | ---------------------- | ------------------------------------------- |
+| `qpdf-node-darwin-arm64`           | macOS, Apple silicon | `macos-15`             | Locally built and tested. Minimum macOS 12. |
+| `qpdf-node-darwin-x64`             | macOS, Intel         | `macos-15-intel`       | Minimum macOS 12.                           |
+| `qpdf-node-linux-x64-gnu`          | Linux x64, glibc     | `ubuntu-22.04`         | glibc 2.35 or newer.                        |
+| `qpdf-node-linux-arm64-gnu`        | Linux arm64, glibc   | `ubuntu-22.04-arm`     | glibc 2.35 or newer.                        |
+| `@taoche/qpdf-node-win32-x64-msvc` | Windows x64          | `windows-2022`         | Needs the Microsoft VC++ runtime.           |
 
 **Not supported:** musl Linux (Alpine), 32-bit systems, Windows arm64, FreeBSD. The loader reports
 these as unsupported (musl is detected and is not mistaken for glibc); build from source there.
-"Built by CI only" means the workflow is written for it but no one has yet seen it run: expect to fix
-the first run of each non-macOS-arm64 job. On Windows, paths with characters outside the system code
-page are untested (path handling in `native/core/document.cc` uses `std::filesystem` with
+Every target is built, tested and smoke-tested on its own runner by each release run. On Windows,
+paths with characters outside the system code page are untested (path handling in `native/core/document.cc` uses `std::filesystem` with
 narrow strings).
 
 ## Package sizes
@@ -77,59 +88,74 @@ from the same sources, but have not been measured:
 
 The exact sizes are printed by `npm pack` and by `pnpm smoke:packages`.
 
-## What was and was not validated locally
+## What is validated where
 
-Validated on macOS arm64: `pnpm install --frozen-lockfile`, `pnpm check`, `pnpm build`, `pnpm test`,
-`verify:release`, `stage:addon`, `package:platform --all`, `package:root`, `publish:packages --dry-run`
-(all six packages), and `smoke:packages` (root and `qpdf-node-darwin-arm64` tarballs installed into an
-empty project; the addon loads from `node_modules/qpdf-node-darwin-arm64/qpdf_node.node`). Installing
-only the root tarball, with its five platform packages redirected to local tarballs, installed just the
-darwin-arm64 one, which shows npm's `os`/`cpu` selection. Locally the other four addon files were
-stand-in copies of the arm64 addon, so only the darwin-arm64 selection was exercised end to end. The
-loader's choice for the other targets and for musl is covered by unit tests with a fake file system.
+Every release run (and every manual dry run) builds each addon on its platform runner, runs `pnpm test`
+against it, then installs the staged root and platform tarballs into an empty project on that runner
+and runs a PDF operation (`smoke:packages`). The `wasm-build` job builds the WebAssembly module and
+runs its smoke test under Node.js.
 
-**Not validated locally:** the Linux, Windows and macOS x64 builds, the per-runner tarball smoke
-tests, and the WebAssembly job. An attempt to build the Linux arm64 addon in an `ubuntu:22.04` Docker
-container was abandoned: cmake-js stopped with "C++ Compiler toolset is not available" because only
-`g++-12` (no plain `g++`) was installed there. GitHub's Ubuntu runners ship `g++`, and the workflow
-additionally installs `g++-12` and exports `CC` / `CXX`, but whether cmake-js accepts that
-combination there is unverified. The first workflow run is the real test of these jobs; use the
-manual "Run workflow" dry run before pushing a tag.
+**Not validated anywhere:** the WebAssembly module in a browser or Web Worker (`qpdf-worker.mjs` has
+never been run), encrypted inputs and passwords (no encrypted fixture), and very large files.
+
+Locally on macOS arm64 you can run the same steps: `pnpm install --frozen-lockfile`, `pnpm check`,
+`pnpm build`, `pnpm test`, `verify:release`, `stage:addon`, `package:platform --all`, `package:root`,
+`publish:packages --dry-run` and `smoke:packages`. Building other platforms locally was tried and
+abandoned (cmake-js could not find a C++ compiler toolset in an `ubuntu:22.04` container with only
+`g++-12`); CI is the way to build them.
 
 ## npm credentials
 
-All five platform packages and `qpdf-node` must be publishable by the workflow. Two options:
+All six packages publish through **npm trusted publishing**: no token is stored. In each package's
+settings on npmjs.com there is a GitHub Actions trusted publisher with owner `taoche`, repository
+`qpdf-node`, workflow file `release.yml` and no environment. The publish job has `id-token: write`
+and runs Node.js 24 (npm 11.5.1 or newer, as trusted publishing requires); the scripts pass
+`--provenance` on tag pushes. A package whose trusted publisher is missing or misspelled fails with
+`ENEEDAUTH`, even though the other packages in the same run published. Check each package's settings
+before blaming the workflow.
 
-- **Token (needed for the first publish of the platform packages).** The platform package names do not
-  exist yet, so the token must be allowed to create new packages (for example a granular token
-  with read/write on all packages, which you can narrow afterwards) and also publish `qpdf-node`.
-  Store it as the repository secret `NPM_TOKEN`. The workflow passes it only to the publish step as
-  `NODE_AUTH_TOKEN`; npm does not print it. Use an account with 2FA enforced for publishing
-  "authorization only", or an automation token, since CI cannot enter a one-time password.
-- **Trusted publishing (recommended after the first release).** In each package's settings on
-  npmjs.com, add a GitHub Actions trusted publisher: this repository and workflow file `release.yml`.
-  Trusted publishers can only be added to packages that already exist, hence the token for the first
-  release. The publish job has `id-token: write` and runs Node.js 24 (npm 11.5.1 or newer, as
-  trusted publishing requires); once configured, delete `NPM_TOKEN`. On tag pushes the scripts pass
-  `--provenance`.
+**A new package name cannot be published by CI.** A trusted publisher can only be added to a package
+that already exists, so the first version of any new package name is published by hand:
 
-The workflow does not create a GitHub release and uses no other secrets.
+```sh
+npm login
+gh run download <dry-run-id> --repo taoche/qpdf-node -n npm-packages -D /tmp/qpdf-stage
+npm publish "/tmp/qpdf-stage/<package directory>" --access public
+```
 
-## 0.2.0 versus 0.2.1
+Then add the trusted publisher, and let CI publish every later version. Scoped names need
+`--access public`. Wait for `npm view <name>@<version>` to answer before tagging, because the publish
+script skips a version only once the registry lists it.
+
+npm may refuse a new unscoped name outright (HTTP 403, "Package name triggered spam detection", or a
+bare 404 on the `PUT`). That is a property of the name, not of the version or the account: the hand publishes of
+`qpdf-node-win32-x64-msvc` 0.2.1 and 0.2.3 were both refused, while the same package under the
+account's scope (`@taoche/...`) published normally.
+
+The workflow does not create a GitHub release and uses no other secrets. `NPM_TOKEN` is not used.
+
+## Release history notes
 
 - **`qpdf-node@0.2.0`** was published as one self-contained package that bundled all five addons
   (roughly 17 MB unpacked and 6-7 MB compressed, an estimate from five addons of about 3 MB each) and had no `optionalDependencies`. It stays on npm
   unchanged: npm versions are immutable.
 - **`qpdf-node@0.2.1` and later** use the layout above: a JavaScript-only root package plus one small
-  platform package per system. Installing is smaller and faster, and the API is identical. Nothing
-  in your code changes; just `npm install qpdf-node@latest`.
+  platform package per system. Installing is smaller and faster. `0.2.1` lists
+  `qpdf-node-win32-x64-msvc`, which never existed, so npm skips it: Windows had no addon before 0.2.4.
+- **0.2.2 and 0.2.3 are incomplete.** 0.2.2 exists only for the four darwin and linux platform
+  packages, and 0.2.3 only for `@taoche/qpdf-node-win32-x64-msvc` (published by hand). Neither has a
+  root package. **0.2.4** is the first version where all six packages exist.
+- **0.3.0** replaces the operation-per-function interface with `assemble` (see the README). `merge`,
+  `mergeBytes`, `splitPages`, `pageCount` and `pdf.extract([...])` remain as deprecated wrappers and
+  are removed in 0.4.
 
 ## Changes from pdq-node
 
 - The package is now `qpdf-node` and the error class `QpdfError` (codes unchanged). The Rust
   workspace, napi-rs, and the pdq crate are gone; the Artistic-2.0 license text went with pdq.
 - `openPdf` no longer uses temporary files: it keeps one parsed in-memory qpdf document. Repeated
-  pages in `extract` are still rejected (the earlier limitation), although qpdf could write them.
+  pages in the array form of `extract` are still rejected (the earlier limitation); `assemble`
+  allows them.
 - `merge` page ranges are the same syntax, now parsed by this package (`native/core/page_range.cc`);
   `z` and `r1` both mean the last page. A page may now be repeated in a `merge` range.
 - Streams are no longer re-encoded differently from the source; output bytes differ from pdq's.
