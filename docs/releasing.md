@@ -1,8 +1,8 @@
 # Releasing
 
-> **Status: 0.2.2 is partly published.** The darwin and linux platform packages are on npm at 0.2.2;
-> `@taoche/qpdf-node-win32-x64-msvc` has never been published (npm rejects the package name on first
-> publish), so the root `qpdf-node` is still at 0.2.1.
+> **Status: 0.2.3 is the next release.** 0.2.2 reached npm only for the darwin and linux platform
+> packages; the root `qpdf-node` is still at 0.2.1. The Windows package is published as
+> `@taoche/qpdf-node-win32-x64-msvc` because npm rejects the unscoped name on first publish.
 
 Six packages, all at the same version: the five platform packages of the
 [table below](#platform-runners) and the root `qpdf-node`. The root lists every platform package in
