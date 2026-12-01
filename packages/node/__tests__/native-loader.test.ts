@@ -57,7 +57,7 @@ describe("platformPackageName", () => {
     [{ platform: "darwin", arch: "x64", libc: undefined }, "qpdf-node-darwin-x64"],
     [{ platform: "linux", arch: "x64", libc: "glibc" }, "qpdf-node-linux-x64-gnu"],
     [{ platform: "linux", arch: "arm64", libc: "glibc" }, "qpdf-node-linux-arm64-gnu"],
-    [{ platform: "win32", arch: "x64", libc: undefined }, "qpdf-node-win32-x64-msvc"],
+    [{ platform: "win32", arch: "x64", libc: undefined }, "@taoche/qpdf-node-win32-x64-msvc"],
     [{ platform: "linux", arch: "x64", libc: "musl" }, undefined],
     [{ platform: "linux", arch: "x64", libc: undefined }, undefined],
     [{ platform: "linux", arch: "ia32", libc: "glibc" }, undefined],
@@ -95,7 +95,12 @@ describe("platformPackageName", () => {
     };
     assert.equal(platforms.length, 5);
     for (const platform of platforms) {
-      assert.equal(platform.name, `qpdf-node-${platform.target}`);
+      assert.equal(
+        platform.name,
+        platform.target === "win32-x64-msvc"
+          ? "@taoche/qpdf-node-win32-x64-msvc"
+          : `qpdf-node-${platform.target}`,
+      );
       const runtime: RuntimePlatform = {
         platform: platform.os,
         arch: platform.cpu,

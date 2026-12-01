@@ -20,10 +20,10 @@ export function addonFileNameFor(target) {
  * and must equal what packages/node/src/native-loader.ts computes at run time
  * (a test checks this). `runner` is the GitHub Actions runner that builds it.
  */
-function definePlatform(target, os, cpu, libc, runner) {
+function definePlatform(target, os, cpu, libc, runner, name = `qpdf-node-${target}`) {
   return {
     target,
-    name: `qpdf-node-${target}`,
+    name,
     addonFileName: addonFileNameFor(target),
     os,
     cpu,
@@ -37,7 +37,14 @@ export const platforms = [
   definePlatform("darwin-x64", "darwin", "x64", null, "macos-15-intel"),
   definePlatform("linux-x64-gnu", "linux", "x64", "glibc", "ubuntu-22.04"),
   definePlatform("linux-arm64-gnu", "linux", "arm64", "glibc", "ubuntu-22.04-arm"),
-  definePlatform("win32-x64-msvc", "win32", "x64", null, "windows-2022"),
+  definePlatform(
+    "win32-x64-msvc",
+    "win32",
+    "x64",
+    null,
+    "windows-2022",
+    "@taoche/qpdf-node-win32-x64-msvc",
+  ),
 ];
 
 export function findPlatform(target) {

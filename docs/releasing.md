@@ -1,7 +1,7 @@
 # Releasing
 
 > **Status: 0.2.2 is partly published.** The darwin and linux platform packages are on npm at 0.2.2;
-> `qpdf-node-win32-x64-msvc` has never been published (npm rejects the package name on first
+> `@taoche/qpdf-node-win32-x64-msvc` has never been published (npm rejects the package name on first
 > publish), so the root `qpdf-node` is still at 0.2.1.
 
 Six packages, all at the same version: the five platform packages of the
@@ -50,13 +50,13 @@ published `repository` to match the repository that runs the workflow.
 
 ## Platform runners
 
-| Platform package            | OS / CPU             | Built on GitHub runner | Notes                                               |
-| --------------------------- | -------------------- | ---------------------- | --------------------------------------------------- |
-| `qpdf-node-darwin-arm64`    | macOS, Apple silicon | `macos-15`             | Locally built and tested. Minimum macOS 12.         |
-| `qpdf-node-darwin-x64`      | macOS, Intel         | `macos-15-intel`       | Built by CI only. Minimum macOS 12.                 |
-| `qpdf-node-linux-x64-gnu`   | Linux x64, glibc     | `ubuntu-22.04`         | Built by CI only. glibc 2.35 or newer.              |
-| `qpdf-node-linux-arm64-gnu` | Linux arm64, glibc   | `ubuntu-22.04-arm`     | Built by CI only. glibc 2.35 or newer.              |
-| `qpdf-node-win32-x64-msvc`  | Windows x64          | `windows-2022`         | Built by CI only. Needs the Microsoft VC++ runtime. |
+| Platform package                   | OS / CPU             | Built on GitHub runner | Notes                                               |
+| ---------------------------------- | -------------------- | ---------------------- | --------------------------------------------------- |
+| `qpdf-node-darwin-arm64`           | macOS, Apple silicon | `macos-15`             | Locally built and tested. Minimum macOS 12.         |
+| `qpdf-node-darwin-x64`             | macOS, Intel         | `macos-15-intel`       | Built by CI only. Minimum macOS 12.                 |
+| `qpdf-node-linux-x64-gnu`          | Linux x64, glibc     | `ubuntu-22.04`         | Built by CI only. glibc 2.35 or newer.              |
+| `qpdf-node-linux-arm64-gnu`        | Linux arm64, glibc   | `ubuntu-22.04-arm`     | Built by CI only. glibc 2.35 or newer.              |
+| `@taoche/qpdf-node-win32-x64-msvc` | Windows x64          | `windows-2022`         | Built by CI only. Needs the Microsoft VC++ runtime. |
 
 **Not supported:** musl Linux (Alpine), 32-bit systems, Windows arm64, FreeBSD. The loader reports
 these as unsupported (musl is detected and is not mistaken for glibc); build from source there.
