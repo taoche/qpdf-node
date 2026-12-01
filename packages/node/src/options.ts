@@ -1,7 +1,7 @@
-import { QpdfError } from "./errors";
+import { QpdfError, type QpdfErrorField } from "./errors";
 
-export function invalidArgument(message: string): QpdfError {
-  return new QpdfError("INVALID_ARGUMENT", message);
+export function invalidArgument(message: string, field?: QpdfErrorField): QpdfError {
+  return new QpdfError("INVALID_ARGUMENT", message, field === undefined ? undefined : { field });
 }
 
 export function describe(value: unknown): string {

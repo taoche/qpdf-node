@@ -11,7 +11,8 @@ namespace {
   throw Error(
       ErrorKind::InvalidArgument,
       std::string("page range is not valid: ") + reason + ". range=\"" + text +
-          "\", position=" + std::to_string(position));
+          "\", position=" + std::to_string(position),
+      ErrorDetail{Field::Pages, {}, {}, {}, {}});
 }
 
 }  // namespace
@@ -80,7 +81,8 @@ std::vector<std::uint32_t> PageRange::resolve(std::uint32_t page_count) const {
       throw Error(
           ErrorKind::OperationFailed,
           std::string("page is out of bounds. page=") + (bound.from_end ? "r" : "") +
-              std::to_string(bound.number) + ", pageCount=" + std::to_string(page_count));
+              std::to_string(bound.number) + ", pageCount=" + std::to_string(page_count),
+          ErrorDetail{Field::Pages, {}, {}, bound.number, page_count});
     }
   };
 

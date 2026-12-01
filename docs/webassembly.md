@@ -15,18 +15,20 @@ Output: `build/wasm/qpdf-core.mjs` (ES module, `createQpdfCore()`) and `build/wa
 ```js
 import createQpdfCore from "./qpdf-core.mjs";
 const core = await createQpdfCore();
-const pdf = core.openPdf(uint8Array); // sync; throws Error with .code on failure
-pdf.pageCount;
-const bytes = pdf.extract([3, 1, 2]); // Uint8Array, a copy out of WebAssembly memory
-pdf.close();
+const { id, pageCount } = core.open(uint8Array); // sync; throws Error with .code on failure
+const bytes = core.assemble([{ id, pages: "3,1,2" }]); // Uint8Array, a copy out of WebAssembly memory
+core.close(id);
 ```
 
-The WebAssembly API is **synchronous and in memory**: `openPdf(Uint8Array)`, `pageCount`,
-`extract(pages)`, `close()`, `mergeBytes(inputs)`, `qpdfVersion()`. It has no file-system operations (`merge`,
-`splitPages`, path `pageCount` are Node-only) and no password option yet. Because a large document
-blocks while it is parsed or written, **run it in a Web Worker**. `native/wasm/qpdf-worker.mjs` is a
-ready-made worker with a small `postMessage` protocol that transfers PDF bytes instead of copying
-them; put `qpdf-core.mjs` and `qpdf-core.wasm` next to it and start it with
+The WebAssembly API is **synchronous and in memory**: `open(Uint8Array, password?)` returns
+`{ id, pageCount }`, `assemble([{ id, pages? }])` returns the bytes of a PDF built from the pages of
+one or more opened documents (the same page ranges and rules as the Node `assemble`, including
+repeats and a document used twice), `close(id)` and `qpdfVersion()`. Errors are JavaScript `Error`s
+with `code` and, when known, `field`, `partIndex`, `path`, `page` and `pageCount`. There are no file
+paths: sources are bytes and the result is bytes. Because a large document blocks while it is
+parsed or written, **run it in a Web Worker**. `native/wasm/qpdf-worker.mjs` is a ready-made
+worker with a small `postMessage` protocol that transfers PDF bytes instead of copying them; put
+`qpdf-core.mjs` and `qpdf-core.wasm` next to it and start it with
 `new Worker(new URL("./qpdf-worker.mjs", import.meta.url), { type: "module" })` (protocol in the
 file's header comment).
 

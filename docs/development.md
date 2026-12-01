@@ -53,13 +53,13 @@ run `qpdf --check` on outputs (not required). Not covered by tests: encrypted in
 CMakeLists.txt             Root build: pinned dependencies, core, and the addon / WebAssembly targets
 cmake/ThirdParty.cmake     Pinned qpdf, zlib, libjpeg-turbo
 native/core/               Shared C++ core (no Node or Emscripten dependency)
-  pdf_core.hh              Public core API: Document, PageRange, assemblePages, Error
-  document.cc              qpdf-backed open / extract / assemble, exception boundary
-  page_range.cc            Page range parser
-  file_operations.{hh,cc}  Path-based merge / splitPages / pageCount (not in WebAssembly)
+  pdf_core.hh              Public core API: Document, Part, assemble, PageRange, Error (with field and part)
+  document.cc              qpdf-backed open (bytes or file) and assemble (bytes or atomic file), exception boundary
+  page_range.cc            Page range parser and resolver
 native/node/               N-API addon (node-addon-api): addon.cc, CMakeLists.txt
 native/wasm/               Emscripten module: wasm_bindings.cc, qpdf-worker.mjs, smoke-test.mjs
-packages/node/             The "qpdf-node" TypeScript wrapper (src/native-loader.ts finds the addon) and tests
+packages/node/             The "qpdf-node" TypeScript wrapper (assemble.ts is the public interface, compat.ts the
+                           deprecated pre-0.3 functions; src/native-loader.ts finds the addon) and tests
 scripts/                   generate-third-party-notices.mjs; release scripts (release-lib, stage-addon,
                            package-platform, package-root, smoke-test-packages, verify-release,
                            publish-packages)

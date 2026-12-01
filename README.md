@@ -41,81 +41,65 @@ as unsupported; build from source there.
 ## Quick start
 
 ```ts
-import {
-  merge,
-  mergeBytes,
-  splitPages,
-  pageCount,
-  openPdf,
-  qpdfVersion,
-  QpdfError,
-} from "qpdf-node";
+import { assemble, openPdf, split, qpdfVersion, QpdfError } from "qpdf-node";
 
-// Bytes in, bytes out. The document is parsed once and kept in memory.
-const pdf = await openPdf(bytes); // Buffer or Uint8Array
+// Every operation is "pages from sources, in order": extract, merge, reorder, repeat.
+const subset = await assemble({ parts: [{ source: pdfBytes, pages: "3,1,4-z" }] });
+const book = await assemble({ parts: [coverBytes, { source: bodyBytes, pages: "2-z" }] });
+
+// Big files by path: read lazily, written atomically.
+await assemble({
+  parts: [{ source: { path: "cover.pdf" } }, { source: { path: "body.pdf" }, pages: "2-z" }],
+  output: "out/book.pdf",
+});
+
+// Parse once, take pages many times, and mix the document into other assemblies.
+const pdf = await openPdf(bytes);
 try {
   console.log(pdf.pageCount);
-  const subset: Uint8Array = await pdf.extract([3, 1, 2]); // 1-based, in this order
+  const first = await assemble({ parts: [{ source: pdf, pages: "1" }] });
+  const mixed = await assemble({ parts: [{ source: pdf, pages: "2-3" }, otherBytes] });
 } finally {
   await pdf.close();
 }
 
-const book: Uint8Array = await mergeBytes({
-  inputs: [coverBytes, { bytes: bodyBytes, pages: "2-z" }],
-});
+// One piece per page (or per N pages), with zero-padded labels for file names.
+for (const chunk of await split(pdfBytes, { pagesPerFile: 10 })) {
+  // chunk.label, chunk.first, chunk.last, chunk.bytes
+}
 
-// Path-based. A string input is shorthand for { path }.
-await merge({
-  inputs: ["cover.pdf", { path: "body.pdf", pages: "2-z" }],
-  output: "out/book.pdf",
-});
-await splitPages({ input: "book.pdf", outputPattern: "out/page-%d.pdf" }); // page-01.pdf, ...
-await splitPages({ input: "book.pdf", outputPattern: "out/chunk-%d.pdf", pagesPerFile: 50 });
-const pages: number = await pageCount({ input: "book.pdf" });
+try {
+  await assemble({ parts: [aBytes, { source: bBytes, pages: "99" }] });
+} catch (error) {
+  if (error instanceof QpdfError) {
+    // error.code, error.field ("pages"), error.partIndex (1), error.page (99), error.pageCount
+  }
+}
 qpdfVersion(); // "12.4.2"
 ```
 
-Every function returns a promise and runs its PDF work off the event loop. Paths are strings;
-relative paths are relative to the process working directory. Output directories must already exist.
+Every function returns a promise and runs its PDF work off the event loop. Paths are strings inside
+`{ path }`; relative paths are relative to the process working directory. Output directories must
+already exist.
 
 ## API
 
-### `openPdf(input): Promise<OpenedPdf>`
+### `assemble(options): Promise<Uint8Array | void>`
 
-`input` is a non-empty `Uint8Array` (a `Buffer` is one). The bytes are copied into the addon and
-parsed **once**; the parsed qpdf document stays in memory inside the handle and every `extract`
-reuses it. Nothing is written to disk. Changing `input` after `openPdf` resolves has no effect.
+Builds one unencrypted PDF from the pages of one or more sources, in the order given. It returns the
+bytes, or writes them to `output` and resolves with nothing.
 
-| Member           | Description                                                                                                                                                                                                                                                                                                  |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `pageCount`      | Number of pages, counted by walking the page tree (not by trusting `/Count`).                                                                                                                                                                                                                                |
-| `extract(pages)` | A new unencrypted PDF (`Buffer`) holding `pages` in the given order. `pages` is a non-empty array of **distinct** integers from 1 to `pageCount`; anything else rejects with `INVALID_ARGUMENT` before any work starts. Output is deterministic: the same request on the same handle returns the same bytes. |
-| `close()`        | Idempotent. Waits for extractions already in progress, which still complete; later `extract` calls reject with `INVALID_ARGUMENT`. Releases the parsed document. A handle that is garbage collected without `close()` is released too, but possibly late, so close it in a `finally`.                        |
+| Option   | Type                    | Description                                                                                                                                                      |
+| -------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `parts`  | `Array<Source \| Part>` | Output order. At least one. A bare source means all of its pages; `{ source, pages? }` selects pages.                                                            |
+| `output` | `string?`               | Write the PDF here: a temporary file beside it, then a rename, so readers never see a partial file. An existing file is replaced. Omit to get the bytes instead. |
 
-`extract` calls may overlap, but they run one after another for a given handle: qpdf's objects are
-not thread-safe, and copied streams are read lazily from the source while the output is written, so
-the handle serializes them. Different handles run in parallel.
+A **source** is `Uint8Array` (a `Buffer` is one), `{ bytes, password? }`, `{ path, password? }`
+(read lazily by qpdf, so large files stay out of memory), or a `Pdf` from `openPdf` (reused without
+parsing it again). Bytes are copied before the call returns. A source given twice in one call
+(the same `Uint8Array`, or the same path) is parsed once.
 
-What `extract` copies: the selected pages with everything they reference (content, fonts, images,
-annotations), resources and sizes a page inherits from the page tree pushed onto the page, and the
-source's PDF version. Streams are copied exactly as stored (no decoding, no recompression). Links
-that point at pages that were not selected are left dangling (null), they do not drag those pages
-in. Interactive form fields, outlines and named destinations are not restructured; a digital
-signature survives as data but is no longer valid on a subset.
-
-Encrypted inputs that need a real password are not supported by `openPdf`; inputs that open with
-the empty user password work and the output is unencrypted. A damaged PDF is repaired when qpdf
-can, silently; otherwise `openPdf` rejects with `OPERATION_FAILED`.
-
-### `merge(options): Promise<void>`
-
-| Option     | Type                                | Description                                                                                                   |
-| ---------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `inputs`   | `Array<string \| { path; pages? }>` | Inputs in output order. At least one.                                                                         |
-| `output`   | `string`                            | Output file. An existing file is replaced. It is written beside the target and renamed into place on success. |
-| `password` | `string?`                           | Only for encrypted inputs that do not open with the empty user password. Used for every input.                |
-
-`pages` selects pages of one input, in output order:
+`pages` selects pages of one source, in output order:
 
 | Expression | Selects                               |
 | ---------- | ------------------------------------- |
@@ -128,55 +112,89 @@ can, silently; otherwise `openPdf` rejects with `OPERATION_FAILED`.
 
 Pages are 1-based, `z` is the last page, `rN` is the Nth page from the end, `A-B` with `B` before `A`
 runs backwards, and commas join parts in the order written. Whitespace is not allowed. A page may be
-listed more than once (the second use is a shallow copy). Bad syntax rejects with `INVALID_ARGUMENT`
-before any file is touched; a page beyond the document rejects with `OPERATION_FAILED` and is never
-clamped. `output` must not be one of the inputs.
+listed more than once (the second use is a shallow copy). Bad syntax rejects with `INVALID_ARGUMENT`;
+a page beyond the document rejects with `OPERATION_FAILED` and is never clamped. A source that
+contributes no pages (a PDF with none) is skipped; if nothing contributes a page the call rejects.
 
-### `mergeBytes(options): Promise<Uint8Array>`
+`output` must not be a file a part was opened from, including through an opened `Pdf`
+(`INVALID_ARGUMENT`, `field: "output"`). A failed assembly writes nothing and leaves no temporary file.
 
-| Option   | Type                                     | Description                                                         |
-| -------- | ---------------------------------------- | ------------------------------------------------------------------- |
-| `inputs` | `Array<Uint8Array \| { bytes; pages? }>` | Inputs in output order. At least one. A `Buffer` is a `Uint8Array`. |
+What it copies: the selected pages with everything they reference (content, fonts, images,
+annotations), resources and sizes a page inherits from the page tree pushed onto the page, and the
+highest PDF version among the sources. Streams are copied exactly as stored (no decoding, no
+recompression). Links that point at pages that were not selected are left dangling (null), they do
+not drag those pages in. Interactive form fields, outlines and named destinations are not
+restructured; a digital signature survives as data but is no longer valid on a subset. The output is
+deterministic: the same parts give the same bytes.
 
-The in-memory counterpart of `merge`: same `pages` syntax, same unencrypted output, same bytes for
-the same inputs. Nothing is written to disk, and the input buffers are copied before the call
-returns. Errors name the failing input (`inputs[1]`). Encrypted inputs that need a real password are
-not supported, as with `openPdf`.
+Assemblies that use one `Pdf` run one after another: qpdf's objects are not thread-safe, and copied
+streams are read lazily from the source while the output is written. Different documents run in
+parallel.
 
-### `splitPages(options): Promise<void>`
+### `openPdf(input): Promise<Pdf>`
 
-| Option          | Type      | Description                                                                    |
-| --------------- | --------- | ------------------------------------------------------------------------------ |
-| `input`         | `string`  | The PDF to split.                                                              |
-| `outputPattern` | `string`  | Output path template with exactly one `%d`.                                    |
-| `pagesPerFile`  | `number?` | Consecutive pages per output file, an integer from 1 to 4294967295. Default 1. |
-| `password`      | `string?` | Only for encrypted inputs that do not open with the empty user password.       |
+`input` is a non-empty `Uint8Array`, `{ bytes, password? }` or `{ path, password? }`. The document is
+parsed **once** and stays in memory inside the handle. Nothing is written to disk. Changing bytes
+after `openPdf` resolves has no effect; a `{ path }` file must not change until the handle is closed.
 
-With one page per file, `%d` is the original page number, zero-padded to the width of the last page
-number (`page-07.pdf` in a 12-page file). With `pagesPerFile > 1`, `%d` is the 1-based chunk number,
-zero-padded to the width of the chunk count; the last chunk may be short. Existing files are
-replaced; each file is written atomically, one after another. A failure part-way leaves the files
-already written. `splitPages` resolves with nothing.
+| Member           | Description                                                                                                                                                                                                                                          |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pageCount`      | Number of pages, counted by walking the page tree (not by trusting `/Count`).                                                                                                                                                                        |
+| `extract(pages)` | Shorthand for `assemble({ parts: [{ source: pdf, pages }] })`. `pages` is a range string, or an array of **distinct** integers from 1 to `pageCount` (the array form keeps its pre-0.3 strictness).                                                  |
+| `close()`        | Idempotent. Assemblies already started still complete; later use rejects with `INVALID_ARGUMENT`. Releases the parsed document. A handle that is garbage collected without `close()` is released too, but possibly late, so close it in a `finally`. |
 
-### `pageCount(options): Promise<number>`
+Encrypted inputs open with `password`; inputs that open with the empty user password need none. The
+output is always unencrypted. A damaged PDF is repaired when qpdf can, silently; otherwise `openPdf`
+rejects with `OPERATION_FAILED`.
 
-`{ input, password? }`. Counts pages by walking the page tree.
+### `split(source, options?): Promise<Chunk[]>`
+
+Cuts a PDF into one piece per page, or per `pagesPerFile` pages (an integer from 1 to 4294967295,
+default 1), and returns them in memory. `source` is any `assemble` source; the document is parsed
+once. A `Chunk` is `{ index, first, last, label, bytes }`: `first` and `last` are the original page
+numbers it holds, and `label` is zero-padded text for file names so pieces sort in page order. With
+one page per piece it is the original page number padded to the width of the last page number
+(`07` in a 12-page file); otherwise the piece number padded to the width of the piece count. To write
+files instead of holding every piece in memory, loop over `planSplit(pageCount, pagesPerFile)` and
+call `assemble` with `output`.
+
+### Deprecated functions
+
+`merge`, `mergeBytes`, `splitPages` and `pageCount` still work, as thin wrappers over `assemble` and
+`openPdf`, and will be removed in 0.4.
+
+| Instead of                                           | Use                                                                                 |
+| ---------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `merge({ inputs, output, password })`                | `assemble({ parts, output })`, with `{ path, password }` sources                    |
+| `mergeBytes({ inputs })`                             | `assemble({ parts })`                                                               |
+| `splitPages({ input, outputPattern, pagesPerFile })` | `split(...)`, or `planSplit` plus `assemble({ output })` to write files             |
+| `pageCount({ input, password })`                     | `(await openPdf({ path: input, password })).pageCount`, then `close()`              |
+| `pdf.extract([3, 1, 2])`                             | `assemble({ parts: [{ source: pdf, pages: "3,1,2" }] })`; repeats are allowed there |
 
 ### Errors
 
 Every promise rejects with `QpdfError`, which has a `code` and, for native failures, a `cause`:
 
-- `INVALID_ARGUMENT`: the request was rejected before any output was written (wrong type, empty path,
-  no inputs, bad page range syntax or page 0, missing or repeated `%d`, `output` equal to an input,
-  use after `close()`).
+- `INVALID_ARGUMENT`: the request was rejected before any output was written (wrong type, empty
+  input, no parts, bad page range syntax or page 0, `output` equal to an input, use after `close()`).
 - `OPERATION_FAILED`: qpdf could not do the work (missing or unreadable input, not a PDF, page out of
   bounds, wrong password, unwritable output directory). Messages name the operation and the paths
   involved; passwords are never put in messages.
 
+When a failure has a place, the error says where without parsing the message:
+
+| Property    | Meaning                                                                                |
+| ----------- | -------------------------------------------------------------------------------------- |
+| `field`     | `"parts"`, `"source"`, `"pages"` or `"output"`: which part of the request is at fault. |
+| `partIndex` | Index into `parts` that the failure is about.                                          |
+| `path`      | A file involved: the source that could not be read, or the output.                     |
+| `page`      | For an out-of-bounds page: the page that was asked for.                                |
+| `pageCount` | For an out-of-bounds page: how many pages the document has.                            |
+
 Option objects are validated at run time, so untyped JavaScript gets the same errors. No C++
 exception ever reaches JavaScript: the core converts everything qpdf throws into one error type at
 its boundary, and the bindings turn that into a rejected promise (Node) or a JavaScript `Error`
-with the same `code` (WebAssembly).
+with the same properties (WebAssembly).
 
 ## Behavior and limitations
 
@@ -187,9 +205,8 @@ with the same `code` (WebAssembly).
 - qpdf repairs damaged cross-reference data when it can. Its warnings are discarded.
 - Inputs are read lazily from disk by qpdf (not memory-mapped by this package): do not modify an input
   file while an operation on it runs.
-- `splitPages` writes files one after another (not in parallel). `merge` and each split file are
-  written atomically.
-- One libuv thread-pool thread is used per operation (`UV_THREADPOOL_SIZE`, default 4).
+- Every output file is written atomically.
+- One libuv thread-pool thread is used per call (`UV_THREADPOOL_SIZE`, default 4).
 - Not covered by tests: encrypted inputs and passwords (needs an encrypted fixture), and very large
   files.
 

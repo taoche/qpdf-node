@@ -17,7 +17,6 @@
 #include <string>
 #include <vector>
 
-#include "file_operations.hh"
 #include "pdf_core.hh"
 
 namespace {
@@ -31,19 +30,40 @@ const char* codeFor(ErrorKind kind) {
   return kind == ErrorKind::InvalidArgument ? "INVALID_ARGUMENT" : "OPERATION_FAILED";
 }
 
-Napi::Value makeError(Napi::Env env, ErrorKind kind, const std::string& message) {
-  Napi::Error error = Napi::Error::New(env, message);
-  error.Value().Set("code", Napi::String::New(env, codeFor(kind)));
-  return error.Value();
+const char* nameOf(qpdf_node::Field field) {
+  switch (field) {
+    case qpdf_node::Field::Parts: return "parts";
+    case qpdf_node::Field::Source: return "source";
+    case qpdf_node::Field::Pages: return "pages";
+    case qpdf_node::Field::Output: return "output";
+    case qpdf_node::Field::None: break;
+  }
+  return nullptr;
+}
+
+// An Error whose `code` is "INVALID_ARGUMENT" or "OPERATION_FAILED", plus the
+// structured detail (field, partIndex, path, page, pageCount) when the core
+// knew it.
+Napi::Value makeError(Napi::Env env, const Error& cause) {
+  Napi::Error error = Napi::Error::New(env, cause.what());
+  Napi::Object value = error.Value();
+  value.Set("code", Napi::String::New(env, codeFor(cause.kind())));
+  const qpdf_node::ErrorDetail& detail = cause.detail();
+  if (const char* field = nameOf(detail.field)) {
+    value.Set("field", Napi::String::New(env, field));
+  }
+  if (detail.part_index) value.Set("partIndex", Napi::Number::New(env, *detail.part_index));
+  if (detail.path) value.Set("path", Napi::String::New(env, *detail.path));
+  if (detail.page) value.Set("page", Napi::Number::New(env, *detail.page));
+  if (detail.page_count) value.Set("pageCount", Napi::Number::New(env, *detail.page_count));
+  return value;
 }
 
 Napi::Promise rejectedPromise(Napi::Env env, const Error& error) {
   auto deferred = Napi::Promise::Deferred::New(env);
-  deferred.Reject(makeError(env, error.kind(), error.what()));
+  deferred.Reject(makeError(env, error));
   return deferred.Promise();
 }
-
-struct Nothing {};
 
 // Runs `work` on the thread pool and settles a promise with `convert(result)`
 // back on the JavaScript thread.
@@ -66,10 +86,10 @@ class PromiseWorker : public Napi::AsyncWorker {
     try {
       result_.emplace(work_());
     } catch (const Error& error) {
-      kind_ = error.kind();
+      failure_.emplace(error);
       SetError(error.what());
     } catch (...) {
-      kind_ = ErrorKind::OperationFailed;
+      failure_.emplace(ErrorKind::OperationFailed, "unexpected failure inside the native core");
       SetError("unexpected failure inside the native core");
     }
   }
@@ -77,7 +97,7 @@ class PromiseWorker : public Napi::AsyncWorker {
   void OnOK() override { deferred_.Resolve(convert_(Env(), std::move(*result_))); }
 
   void OnError(const Napi::Error& error) override {
-    deferred_.Reject(makeError(Env(), kind_, error.Message()));
+    deferred_.Reject(makeError(Env(), failure_ ? *failure_ : Error(ErrorKind::OperationFailed, error.Message())));
   }
 
  private:
@@ -94,10 +114,8 @@ class PromiseWorker : public Napi::AsyncWorker {
   std::function<Result()> work_;
   std::function<Napi::Value(Napi::Env, Result&&)> convert_;
   std::optional<Result> result_;
-  ErrorKind kind_ = ErrorKind::OperationFailed;
+  std::optional<Error> failure_;
 };
-
-Napi::Value toUndefined(Napi::Env env, Nothing&&) { return env.Undefined(); }
 
 Napi::Value toBuffer(Napi::Env env, Bytes&& bytes) {
   auto* owned = new Bytes(std::move(bytes));
@@ -107,10 +125,15 @@ Napi::Value toBuffer(Napi::Env env, Bytes&& bytes) {
       env, owned->data(), owned->size(), [](Napi::Env, std::uint8_t*, Bytes* hint) { delete hint; }, owned);
 }
 
-// --- argument reading (throws Error(InvalidArgument) on bad input) ----------
 
-[[noreturn]] void invalidArgument(const std::string& message) {
-  throw Error(ErrorKind::InvalidArgument, message);
+// --- argument reading (throws Error(InvalidArgument) on bad input) ----------
+//
+// Only type conversion happens here. Everything about what a value means (page
+// ranges, bounds, empty inputs, output collisions) is decided by the core.
+
+[[noreturn]] void invalidArgument(const std::string& message, qpdf_node::Field field = qpdf_node::Field::None,
+                                  std::optional<std::uint32_t> part_index = {}) {
+  throw Error(ErrorKind::InvalidArgument, message, qpdf_node::ErrorDetail{field, part_index, {}, {}, {}});
 }
 
 std::string describe(const Napi::Value& value) {
@@ -122,37 +145,20 @@ std::string describe(const Napi::Value& value) {
   return "object";
 }
 
-std::string readString(const Napi::Value& value, const std::string& label) {
+std::string readString(const Napi::Value& value, const std::string& label, qpdf_node::Field field) {
   if (!value.IsString()) {
-    invalidArgument(label + " must be a string. received=" + describe(value));
+    invalidArgument(label + " must be a string. received=" + describe(value), field);
   }
   return value.As<Napi::String>().Utf8Value();
 }
 
-std::string readOptionalPassword(const Napi::Object& options, const std::string& label) {
-  Napi::Value value = options.Get("password");
-  if (value.IsUndefined()) {
-    return "";
+Bytes readBytes(const Napi::Value& value, const std::string& label) {
+  if (!value.IsTypedArray() || value.As<Napi::TypedArray>().TypedArrayType() != napi_uint8_array) {
+    invalidArgument(label + " must be a Uint8Array. received=" + describe(value), qpdf_node::Field::Source);
   }
-  return readString(value, label);
-}
-
-std::uint32_t readPageNumber(const Napi::Value& value, const std::string& label) {
-  if (!value.IsNumber()) {
-    invalidArgument(label + " must be an integer. received=" + describe(value));
-  }
-  double number = value.As<Napi::Number>().DoubleValue();
-  if (!std::isfinite(number) || std::floor(number) != number || number < 1 || number > 4294967295.0) {
-    invalidArgument(label + " must be an integer between 1 and 4294967295");
-  }
-  return static_cast<std::uint32_t>(number);
-}
-
-Napi::Object readObject(const Napi::Value& value, const std::string& label) {
-  if (!value.IsObject() || value.IsArray()) {
-    invalidArgument(label + " must be an object. received=" + describe(value));
-  }
-  return value.As<Napi::Object>();
+  // The caller may reuse its buffer as soon as the call returns, so copy now.
+  Napi::Uint8Array input = value.As<Napi::Uint8Array>();
+  return Bytes(input.Data(), input.Data() + input.ByteLength());
 }
 
 // --- the opened document ------------------------------------------------------
@@ -163,7 +169,7 @@ struct AddonState {
   Napi::FunctionReference documentConstructor;
 };
 
-// JavaScript view of a qpdf_node::Document. Created only by openDocument.
+// JavaScript view of a qpdf_node::Document. Created only by `open`.
 class NativeDocument : public Napi::ObjectWrap<NativeDocument> {
  public:
   static Napi::Function Define(Napi::Env env) {
@@ -171,7 +177,6 @@ class NativeDocument : public Napi::ObjectWrap<NativeDocument> {
         env,
         "NativeDocument",
         {InstanceAccessor<&NativeDocument::PageCount>("pageCount"),
-         InstanceMethod<&NativeDocument::Extract>("extract"),
          InstanceMethod<&NativeDocument::Close>("close")});
   }
 
@@ -185,35 +190,13 @@ class NativeDocument : public Napi::ObjectWrap<NativeDocument> {
     page_count_ = document_->pageCount();
   }
 
+  // Null once closed.
+  const DocumentHandle& Handle() const { return document_; }
+
  private:
-  Napi::Value PageCount(const Napi::CallbackInfo& info) {
-    return Napi::Number::New(info.Env(), page_count_);
-  }
+  Napi::Value PageCount(const Napi::CallbackInfo& info) { return Napi::Number::New(info.Env(), page_count_); }
 
-  // extract(pages: number[]): Promise<Buffer>
-  Napi::Value Extract(const Napi::CallbackInfo& info) {
-    Napi::Env env = info.Env();
-    try {
-      if (!document_) {
-        invalidArgument("extract called on a closed document");
-      }
-      if (info.Length() < 1 || !info[0].IsArray()) {
-        invalidArgument("extract pages must be an array. received=" + (info.Length() < 1 ? std::string("undefined") : describe(info[0])));
-      }
-      Napi::Array array = info[0].As<Napi::Array>();
-      std::vector<std::uint32_t> pages;
-      for (std::uint32_t index = 0; index < array.Length(); ++index) {
-        pages.push_back(readPageNumber(array.Get(index), "extract pages[" + std::to_string(index) + "]"));
-      }
-      DocumentHandle document = document_;  // keeps the document alive even if closed meanwhile
-      return PromiseWorker<Bytes>::Start(
-          env, [document, pages] { return document->extractPages(pages); }, toBuffer);
-    } catch (const Error& error) {
-      return rejectedPromise(env, error);
-    }
-  }
-
-  // Releases this view's reference. Extractions already started keep the
+  // Releases this view's reference. Assemblies already started keep the
   // document alive until they finish; its memory is freed after the last one.
   Napi::Value Close(const Napi::CallbackInfo& info) {
     document_.reset();
@@ -224,172 +207,111 @@ class NativeDocument : public Napi::ObjectWrap<NativeDocument> {
   std::uint32_t page_count_ = 0;
 };
 
-// openDocument(bytes: Uint8Array, password?: string): Promise<NativeDocument>
-Napi::Value OpenDocument(const Napi::CallbackInfo& info) {
+Napi::Value wrapDocument(Napi::Env env, DocumentHandle&& document) {
+  auto* state = env.GetInstanceData<AddonState>();
+  auto* handle = new DocumentHandle(std::move(document));
+  auto external = Napi::External<DocumentHandle>::New(
+      env, handle, [](Napi::Env, DocumentHandle* data) { delete data; });
+  return state->documentConstructor.New({external});
+}
+
+// open(source: string | Uint8Array, password?: string): Promise<NativeDocument>
+// A string is a file path (read lazily); bytes are copied before this returns.
+Napi::Value Open(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
   try {
-    if (info.Length() < 1 || !info[0].IsTypedArray() ||
-        info[0].As<Napi::TypedArray>().TypedArrayType() != napi_uint8_array) {
-      invalidArgument("openDocument input must be a Uint8Array. received=" + (info.Length() < 1 ? std::string("undefined") : describe(info[0])));
+    if (info.Length() < 1) {
+      invalidArgument("open source must be a file path or a Uint8Array. received=undefined", qpdf_node::Field::Source);
     }
-    // The caller may reuse its buffer as soon as this call returns, so copy now.
-    Napi::Uint8Array input = info[0].As<Napi::Uint8Array>();
-    Bytes bytes(input.Data(), input.Data() + input.ByteLength());
     std::string password;
     if (info.Length() >= 2 && !info[1].IsUndefined()) {
-      password = readString(info[1], "openDocument password");
+      password = readString(info[1], "open password", qpdf_node::Field::Source);
+    }
+    if (info[0].IsString()) {
+      std::string path = readString(info[0], "open source", qpdf_node::Field::Source);
+      return PromiseWorker<DocumentHandle>::Start(
+          env,
+          [path, password] {
+            try {
+              return Document::openFile(path, password);
+            } catch (const Error& cause) {
+              qpdf_node::ErrorDetail detail = cause.detail();
+              detail.field = qpdf_node::Field::Source;
+              detail.path = path;
+              throw Error(cause.kind(), cause.what(), std::move(detail));
+            }
+          },
+          wrapDocument);
+    }
+    Bytes bytes = readBytes(info[0], "open source");
+    if (bytes.empty()) {
+      invalidArgument("open source must not be empty. byteLength=0", qpdf_node::Field::Source);
     }
     return PromiseWorker<DocumentHandle>::Start(
         env,
         [bytes = std::move(bytes), password]() mutable {
-          return Document::openMemory(std::move(bytes), password);
+          try {
+            return Document::openMemory(std::move(bytes), password);
+          } catch (const Error& cause) {
+            qpdf_node::ErrorDetail detail = cause.detail();
+            detail.field = qpdf_node::Field::Source;
+            throw Error(cause.kind(), cause.what(), std::move(detail));
+          }
         },
-        [](Napi::Env env, DocumentHandle&& document) -> Napi::Value {
-          auto* state = env.GetInstanceData<AddonState>();
-          auto* handle = new DocumentHandle(std::move(document));
-          auto external = Napi::External<DocumentHandle>::New(
-              env, handle, [](Napi::Env, DocumentHandle* data) { delete data; });
-          return state->documentConstructor.New({external});
-        });
+        wrapDocument);
   } catch (const Error& error) {
     return rejectedPromise(env, error);
   }
 }
 
-// --- path-based operations --------------------------------------------------
-
-qpdf_node::MergeRequest readMergeRequest(const Napi::Value& value) {
-  Napi::Object options = readObject(value, "merge options");
-  Napi::Value inputs = options.Get("inputs");
-  if (!inputs.IsArray()) {
-    invalidArgument("merge options.inputs must be an array. received=" + describe(inputs));
-  }
-  qpdf_node::MergeRequest request;
-  Napi::Array array = inputs.As<Napi::Array>();
-  for (std::uint32_t index = 0; index < array.Length(); ++index) {
-    std::string label = "merge options.inputs[" + std::to_string(index) + "]";
-    Napi::Object input = readObject(array.Get(index), label);
-    qpdf_node::MergeInput merge_input;
-    merge_input.path = readString(input.Get("path"), label + ".path");
-    Napi::Value pages = input.Get("pages");
-    if (!pages.IsUndefined()) {
-      std::string text = readString(pages, label + ".pages");
-      try {
-        merge_input.pages = qpdf_node::PageRange::parse(text);
-      } catch (const Error& cause) {
-        invalidArgument(label + ".pages is not a valid page range: " + cause.what());
-      }
-    }
-    request.inputs.push_back(std::move(merge_input));
-  }
-  request.output = readString(options.Get("output"), "merge options.output");
-  request.password = readOptionalPassword(options, "merge options.password");
-  qpdf_node::validate(request);
-  return request;
-}
-
-qpdf_node::SplitPagesRequest readSplitPagesRequest(const Napi::Value& value) {
-  Napi::Object options = readObject(value, "splitPages options");
-  qpdf_node::SplitPagesRequest request;
-  request.input = readString(options.Get("input"), "splitPages options.input");
-  request.output_pattern = readString(options.Get("outputPattern"), "splitPages options.outputPattern");
-  Napi::Value pages_per_file = options.Get("pagesPerFile");
-  if (!pages_per_file.IsUndefined()) {
-    request.pages_per_file = readPageNumber(pages_per_file, "splitPages options.pagesPerFile");
-  }
-  request.password = readOptionalPassword(options, "splitPages options.password");
-  qpdf_node::validate(request);
-  return request;
-}
-
-Napi::Value MergeNative(const Napi::CallbackInfo& info) {
+// assemble(parts: { document: NativeDocument, pages?: string }[], output?: string)
+//   : Promise<Buffer | undefined>
+Napi::Value Assemble(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
   try {
-    auto request = std::make_shared<qpdf_node::MergeRequest>(readMergeRequest(info[0]));
-    return PromiseWorker<Nothing>::Start(
-        env,
-        [request] {
-          qpdf_node::merge(*request);
-          return Nothing{};
-        },
-        toUndefined);
-  } catch (const Error& error) {
-    return rejectedPromise(env, error);
-  }
-}
-
-// mergeBytesNative(options: { inputs: { bytes: Uint8Array, pages?: string }[] }): Promise<Buffer>
-Napi::Value MergeBytesNative(const Napi::CallbackInfo& info) {
-  Napi::Env env = info.Env();
-  try {
-    Napi::Object options = readObject(info[0], "mergeBytes options");
-    Napi::Value inputs = options.Get("inputs");
-    if (!inputs.IsArray()) {
-      invalidArgument("mergeBytes options.inputs must be an array. received=" + describe(inputs));
+    if (info.Length() < 1 || !info[0].IsArray()) {
+      invalidArgument(
+          "assemble parts must be an array. received=" + (info.Length() < 1 ? std::string("undefined") : describe(info[0])),
+          qpdf_node::Field::Parts);
     }
-    auto request = std::make_shared<std::vector<qpdf_node::MemoryMergeInput>>();
-    Napi::Array array = inputs.As<Napi::Array>();
+    auto parts = std::make_shared<std::vector<qpdf_node::Part>>();
+    Napi::Array array = info[0].As<Napi::Array>();
     for (std::uint32_t index = 0; index < array.Length(); ++index) {
-      std::string label = "mergeBytes options.inputs[" + std::to_string(index) + "]";
-      Napi::Object input = readObject(array.Get(index), label);
-      Napi::Value bytes = input.Get("bytes");
-      if (!bytes.IsTypedArray() || bytes.As<Napi::TypedArray>().TypedArrayType() != napi_uint8_array) {
-        invalidArgument(label + ".bytes must be a Uint8Array. received=" + describe(bytes));
+      std::string label = "parts[" + std::to_string(index) + "]";
+      Napi::Value value = array.Get(index);
+      if (!value.IsObject() || value.IsArray()) {
+        invalidArgument(label + " must be an object. received=" + describe(value), qpdf_node::Field::Parts, index);
       }
-      Napi::Uint8Array data = bytes.As<Napi::Uint8Array>();
-      if (data.ByteLength() == 0) {
-        invalidArgument(label + ".bytes must not be empty. byteLength=0");
+      Napi::Object part = value.As<Napi::Object>();
+      Napi::Value document = part.Get("document");
+      if (!document.IsObject() || !document.As<Napi::Object>().InstanceOf(
+                                      env.GetInstanceData<AddonState>()->documentConstructor.Value())) {
+        invalidArgument(label + ".document must be an opened document", qpdf_node::Field::Source, index);
       }
-      qpdf_node::MemoryMergeInput merge_input;
-      // The caller may reuse its buffer as soon as this call returns, so copy now.
-      merge_input.bytes = Bytes(data.Data(), data.Data() + data.ByteLength());
-      Napi::Value pages = input.Get("pages");
+      const DocumentHandle& handle = NativeDocument::Unwrap(document.As<Napi::Object>())->Handle();
+      if (!handle) {
+        invalidArgument(label + ".document is closed", qpdf_node::Field::Source, index);
+      }
+      qpdf_node::Part native_part{handle, std::nullopt};
+      Napi::Value pages = part.Get("pages");
       if (!pages.IsUndefined()) {
-        std::string text = readString(pages, label + ".pages");
-        try {
-          merge_input.pages = qpdf_node::PageRange::parse(text);
-        } catch (const Error& cause) {
-          invalidArgument(label + ".pages is not a valid page range: " + cause.what());
-        }
+        native_part.pages = readString(pages, label + ".pages", qpdf_node::Field::Pages);
       }
-      request->push_back(std::move(merge_input));
+      parts->push_back(std::move(native_part));
     }
-    if (request->empty()) {
-      invalidArgument("merge requires at least one input. inputs=[]");
+    std::optional<std::string> output;
+    if (info.Length() >= 2 && !info[1].IsUndefined()) {
+      output = readString(info[1], "assemble output", qpdf_node::Field::Output);
     }
-    return PromiseWorker<Bytes>::Start(
-        env, [request] { return qpdf_node::mergeMemory(std::move(*request)); }, toBuffer);
-  } catch (const Error& error) {
-    return rejectedPromise(env, error);
-  }
-}
-
-Napi::Value SplitPagesNative(const Napi::CallbackInfo& info) {
-  Napi::Env env = info.Env();
-  try {
-    auto request = std::make_shared<qpdf_node::SplitPagesRequest>(readSplitPagesRequest(info[0]));
-    return PromiseWorker<Nothing>::Start(
+    return PromiseWorker<std::optional<Bytes>>::Start(
         env,
-        [request] {
-          qpdf_node::splitPages(*request);
-          return Nothing{};
-        },
-        toUndefined);
-  } catch (const Error& error) {
-    return rejectedPromise(env, error);
-  }
-}
-
-Napi::Value PageCountNative(const Napi::CallbackInfo& info) {
-  Napi::Env env = info.Env();
-  try {
-    Napi::Object options = readObject(info[0], "pageCount options");
-    std::string input = readString(options.Get("input"), "pageCount options.input");
-    std::string password = readOptionalPassword(options, "pageCount options.password");
-    return PromiseWorker<std::uint32_t>::Start(
-        env,
-        [input, password] { return qpdf_node::pageCount(input, password); },
-        [](Napi::Env env, std::uint32_t&& count) -> Napi::Value { return Napi::Number::New(env, count); });
+        [parts, output] { return qpdf_node::assemble(*parts, output); },
+        [](Napi::Env env, std::optional<Bytes>&& bytes) -> Napi::Value {
+          if (!bytes) {
+            return env.Undefined();
+          }
+          return toBuffer(env, std::move(*bytes));
+        });
   } catch (const Error& error) {
     return rejectedPromise(env, error);
   }
@@ -404,11 +326,8 @@ Napi::Object Init(Napi::Env env, Napi::Object exports) {
   state->documentConstructor = Napi::Persistent(NativeDocument::Define(env));
   env.SetInstanceData(state);
 
-  exports.Set("openDocument", Napi::Function::New(env, OpenDocument, "openDocument"));
-  exports.Set("mergeNative", Napi::Function::New(env, MergeNative, "mergeNative"));
-  exports.Set("mergeBytesNative", Napi::Function::New(env, MergeBytesNative, "mergeBytesNative"));
-  exports.Set("splitPagesNative", Napi::Function::New(env, SplitPagesNative, "splitPagesNative"));
-  exports.Set("pageCountNative", Napi::Function::New(env, PageCountNative, "pageCountNative"));
+  exports.Set("open", Napi::Function::New(env, Open, "open"));
+  exports.Set("assemble", Napi::Function::New(env, Assemble, "assemble"));
   exports.Set("qpdfVersion", Napi::Function::New(env, QpdfVersion, "qpdfVersion"));
   return exports;
 }

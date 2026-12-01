@@ -1,8 +1,7 @@
 # Releasing
 
-> **Status: 0.2.4 is the next release.** 0.2.2 reached npm only for the darwin and linux platform
-> packages; the root `qpdf-node` is still at 0.2.1. The Windows package is published as
-> `@taoche/qpdf-node-win32-x64-msvc` because npm rejects the unscoped name on first publish.
+> **Status: 0.3.0 is the next release.** Since 0.2.4 all six packages are published by CI. The Windows
+> package is `@taoche/qpdf-node-win32-x64-msvc` because npm rejects the unscoped name on first publish.
 
 Six packages, all at the same version: the five platform packages of the
 [table below](#platform-runners) and the root `qpdf-node`. The root lists every platform package in
@@ -62,7 +61,7 @@ published `repository` to match the repository that runs the workflow.
 these as unsupported (musl is detected and is not mistaken for glibc); build from source there.
 "Built by CI only" means the workflow is written for it but no one has yet seen it run: expect to fix
 the first run of each non-macOS-arm64 job. On Windows, paths with characters outside the system code
-page are untested (path handling in `native/core/file_operations.cc` uses `std::filesystem` with
+page are untested (path handling in `native/core/document.cc` uses `std::filesystem` with
 narrow strings).
 
 ## Package sizes

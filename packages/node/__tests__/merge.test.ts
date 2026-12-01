@@ -175,7 +175,7 @@ describe("merge", () => {
       const error = await rejectionOf(merge({ inputs: [{ path: input, pages }], output }));
 
       assert.equal(error.code, "INVALID_ARGUMENT", JSON.stringify(pages));
-      assert.match(error.message, /inputs\[0\]\.pages is not a valid page range/, pages);
+      assert.match(error.message, /inputs\[0\]\.pages: page range is not valid/, pages);
     }
     assert.equal(existsSync(output), false);
   });
@@ -209,7 +209,7 @@ describe("merge", () => {
     const error = await rejectionOf(merge({ inputs: [input], output: input }));
 
     assert.equal(error.code, "INVALID_ARGUMENT");
-    assert.match(error.message, /same file as an input/);
+    assert.match(error.message, /is the output file/);
     assert.deepEqual(readFileSync(input), before);
   });
 

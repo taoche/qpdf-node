@@ -1,6 +1,18 @@
 export { QpdfError } from "./errors";
-export type { QpdfErrorCode } from "./errors";
-export { merge, mergeBytes, pageCount, splitPages } from "./operations";
+export type { QpdfErrorCode, QpdfErrorDetail, QpdfErrorField } from "./errors";
+export { assemble, openPdf, planSplit, split } from "./assemble";
+export type {
+  AssembleOptions,
+  Chunk,
+  OpenedPdf,
+  Part,
+  Pdf,
+  PdfInput,
+  PdfSource,
+  SplitOptions,
+  SplitPiece,
+} from "./assemble";
+export { merge, mergeBytes, pageCount, splitPages } from "./compat";
 export type {
   MergeBytesInputOptions,
   MergeBytesOptions,
@@ -8,7 +20,5 @@ export type {
   MergeOptions,
   PageCountOptions,
   SplitPagesOptions,
-} from "./operations";
-export { openPdf } from "./open-pdf";
-export type { OpenedPdf } from "./open-pdf";
+} from "./compat";
 export { qpdfVersion } from "./version";

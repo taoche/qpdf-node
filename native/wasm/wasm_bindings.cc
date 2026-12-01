@@ -1,15 +1,21 @@
 // Emscripten (embind) binding for the qpdf-node core.
 //
 // Everything is synchronous and in memory: bytes in, bytes out. Run it inside a
-// Web Worker so a large document does not block the page (see README.md).
+// Web Worker so a large document does not block the page (see docs/webassembly.md).
+// There are no file paths: sources are bytes, and assemble returns bytes.
+//
+// Only type conversion happens here; what a value means (page ranges, bounds,
+// empty parts) is decided by the core, which is the same code the Node addon
+// uses. Documents are referred to by integer ids.
 //
 // Errors: qpdf_node::Error is caught here, never thrown into JavaScript as a C++
 // exception. Each failure is thrown as a JavaScript Error with `code` set to
-// "INVALID_ARGUMENT" or "OPERATION_FAILED".
+// "INVALID_ARGUMENT" or "OPERATION_FAILED", plus `field`, `partIndex`, `path`,
+// `page` and `pageCount` when the core knew them.
 #include <emscripten/bind.h>
 #include <emscripten/val.h>
 
-#include <cmath>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -24,22 +30,37 @@ using qpdf_node::Bytes;
 using qpdf_node::Document;
 using qpdf_node::Error;
 using qpdf_node::ErrorKind;
+using qpdf_node::Field;
 
-struct Failure {
-  std::string code;
-  std::string message;
-};
+std::map<std::uint32_t, std::shared_ptr<Document>> documents;
+std::uint32_t nextDocumentId = 1;
 
-Failure toFailure(ErrorKind kind, const std::string& message) {
-  return Failure{kind == ErrorKind::InvalidArgument ? "INVALID_ARGUMENT" : "OPERATION_FAILED", message};
+const char* nameOf(Field field) {
+  switch (field) {
+    case Field::Parts: return "parts";
+    case Field::Source: return "source";
+    case Field::Pages: return "pages";
+    case Field::Output: return "output";
+    case Field::None: break;
+  }
+  return nullptr;
 }
 
 // Throws `failure` as a JavaScript Error. Callers invoke it only after their
 // try/catch has finished, so no C++ exception is in flight while the JavaScript
 // one unwinds.
-[[noreturn]] void throwJavaScriptError(const Failure& failure) {
-  val error = val::global("Error").new_(failure.message);
-  error.set("code", failure.code);
+[[noreturn]] void throwJavaScriptError(const Error& failure) {
+  val error = val::global("Error").new_(std::string(failure.what()));
+  error.set(
+      "code", std::string(failure.kind() == ErrorKind::InvalidArgument ? "INVALID_ARGUMENT" : "OPERATION_FAILED"));
+  const qpdf_node::ErrorDetail& detail = failure.detail();
+  if (const char* field = nameOf(detail.field)) {
+    error.set("field", std::string(field));
+  }
+  if (detail.part_index) error.set("partIndex", *detail.part_index);
+  if (detail.path) error.set("path", *detail.path);
+  if (detail.page) error.set("page", *detail.page);
+  if (detail.page_count) error.set("pageCount", *detail.page_count);
   error.throw_();
   __builtin_unreachable();
 }
@@ -47,14 +68,14 @@ Failure toFailure(ErrorKind kind, const std::string& message) {
 // Runs `work`; a failure becomes a JavaScript Error.
 template <typename Work>
 auto runOrThrow(Work work) -> decltype(work()) {
-  std::optional<Failure> failure;
+  std::optional<Error> failure;
   std::optional<decltype(work())> result;
   try {
     result.emplace(work());
   } catch (const Error& error) {
-    failure = toFailure(error.kind(), error.what());
+    failure = error;
   } catch (...) {
-    failure = toFailure(ErrorKind::OperationFailed, "unexpected failure inside the native core");
+    failure = Error(ErrorKind::OperationFailed, "unexpected failure inside the native core");
   }
   if (failure) {
     throwJavaScriptError(*failure);
@@ -62,119 +83,92 @@ auto runOrThrow(Work work) -> decltype(work()) {
   return std::move(*result);
 }
 
+[[noreturn]] void invalidArgument(const std::string& message, Field field, std::optional<std::uint32_t> part_index = {}) {
+  throw Error(ErrorKind::InvalidArgument, message, qpdf_node::ErrorDetail{field, part_index, {}, {}, {}});
+}
+
 val toUint8Array(const Bytes& bytes) {
   // new Uint8Array(view) copies out of WebAssembly memory, which may move when it grows.
   return val::global("Uint8Array").new_(val(emscripten::typed_memory_view(bytes.size(), bytes.data())));
 }
 
-std::vector<std::uint32_t> readPages(const val& array) {
-  if (!array.instanceof (val::global("Array"))) {
-    throw Error(ErrorKind::InvalidArgument, "extract pages must be an array");
-  }
-  std::vector<std::uint32_t> pages;
-  unsigned length = array["length"].as<unsigned>();
-  for (unsigned index = 0; index < length; ++index) {
-    val element = array[index];
-    double number = element.typeOf().as<std::string>() == "number" ? element.as<double>() : 0;
-    if (!std::isfinite(number) || std::floor(number) != number || number < 1 || number > 4294967295.0) {
-      throw Error(
-          ErrorKind::InvalidArgument,
-          "extract pages[" + std::to_string(index) + "] must be an integer between 1 and 4294967295");
-    }
-    pages.push_back(static_cast<std::uint32_t>(number));
-  }
-  return pages;
-}
-
-class PdfDocument {
- public:
-  explicit PdfDocument(std::shared_ptr<Document> document) : document_(std::move(document)) {}
-
-  std::uint32_t pageCount() const { return document_ ? document_->pageCount() : 0; }
-
-  // extract(pages: number[]): Uint8Array. Pages are 1-based and in output order.
-  val extract(const val& pages) {
-    Bytes bytes = runOrThrow([&] {
-      if (!document_) {
-        throw Error(ErrorKind::InvalidArgument, "extract called on a closed document");
-      }
-      return document_->extractPages(readPages(pages));
-    });
-    return toUint8Array(bytes);
-  }
-
-  // Frees the parsed document. Idempotent.
-  void close() { document_.reset(); }
-
- private:
-  std::shared_ptr<Document> document_;
-};
-
-// openPdf(bytes: Uint8Array): PdfDocument
-PdfDocument openPdf(const val& input) {
-  std::shared_ptr<Document> document = runOrThrow([&] {
-    if (!input.instanceof (val::global("Uint8Array"))) {
-      throw Error(ErrorKind::InvalidArgument, "openPdf input must be a Uint8Array");
-    }
-    size_t size = input["length"].as<size_t>();
-    Bytes bytes(size);
-    if (size > 0) {
-      val(emscripten::typed_memory_view(size, bytes.data())).call<void>("set", input);
-    }
-    return Document::openMemory(std::move(bytes), "");
-  });
-  return PdfDocument(std::move(document));
-}
-
-Bytes readUint8Array(const val& input, const std::string& label) {
+Bytes readBytes(const val& input, const std::string& label) {
   if (!input.instanceof (val::global("Uint8Array"))) {
-    throw Error(ErrorKind::InvalidArgument, label + " must be a Uint8Array");
+    invalidArgument(label + " must be a Uint8Array", Field::Source);
   }
   size_t size = input["length"].as<size_t>();
   if (size == 0) {
-    throw Error(ErrorKind::InvalidArgument, label + " must not be empty. byteLength=0");
+    invalidArgument(label + " must not be empty. byteLength=0", Field::Source);
   }
   Bytes bytes(size);
   val(emscripten::typed_memory_view(size, bytes.data())).call<void>("set", input);
   return bytes;
 }
 
-// mergeBytes(inputs: Array<Uint8Array | { bytes: Uint8Array, pages?: string }>): Uint8Array
-val mergeBytes(const val& inputs) {
-  Bytes merged = runOrThrow([&] {
-    if (!inputs.instanceof (val::global("Array"))) {
-      throw Error(ErrorKind::InvalidArgument, "mergeBytes inputs must be an array");
-    }
-    std::vector<qpdf_node::MemoryMergeInput> request;
-    unsigned length = inputs["length"].as<unsigned>();
-    for (unsigned index = 0; index < length; ++index) {
-      std::string label = "mergeBytes inputs[" + std::to_string(index) + "]";
-      val input = inputs[index];
-      qpdf_node::MemoryMergeInput merge_input;
-      if (input.instanceof (val::global("Uint8Array"))) {
-        merge_input.bytes = readUint8Array(input, label);
-      } else if (input.typeOf().as<std::string>() == "object" && !input.isNull()) {
-        merge_input.bytes = readUint8Array(input["bytes"], label + ".bytes");
-        val pages = input["pages"];
-        if (!pages.isUndefined()) {
-          if (pages.typeOf().as<std::string>() != "string") {
-            throw Error(ErrorKind::InvalidArgument, label + ".pages must be a string when provided");
-          }
-          try {
-            merge_input.pages = qpdf_node::PageRange::parse(pages.as<std::string>());
-          } catch (const Error& cause) {
-            throw Error(
-                ErrorKind::InvalidArgument, label + ".pages is not a valid page range: " + cause.what());
-          }
-        }
-      } else {
-        throw Error(ErrorKind::InvalidArgument, label + " must be a Uint8Array or { bytes, pages? }");
+// open(bytes: Uint8Array, password?: string): { id: number, pageCount: number }
+val open(const val& input, const val& password) {
+  std::shared_ptr<Document> document = runOrThrow([&] {
+    std::string secret;
+    if (!password.isUndefined()) {
+      if (password.typeOf().as<std::string>() != "string") {
+        invalidArgument("open password must be a string", Field::Source);
       }
-      request.push_back(std::move(merge_input));
+      secret = password.as<std::string>();
     }
-    return qpdf_node::mergeMemory(std::move(request));
+    try {
+      return Document::openMemory(readBytes(input, "open source"), secret);
+    } catch (const Error& cause) {
+      qpdf_node::ErrorDetail detail = cause.detail();
+      detail.field = Field::Source;
+      throw Error(cause.kind(), cause.what(), std::move(detail));
+    }
   });
-  return toUint8Array(merged);
+  std::uint32_t id = nextDocumentId++;
+  documents[id] = document;
+  val result = val::object();
+  result.set("id", id);
+  result.set("pageCount", document->pageCount());
+  return result;
+}
+
+// close(id: number): void. Idempotent; an unknown id is ignored.
+void close(std::uint32_t id) { documents.erase(id); }
+
+// assemble(parts: { id: number, pages?: string }[]): Uint8Array
+val assemble(const val& parts) {
+  Bytes bytes = runOrThrow([&] {
+    if (!parts.instanceof (val::global("Array"))) {
+      invalidArgument("assemble parts must be an array", Field::Parts);
+    }
+    std::vector<qpdf_node::Part> native_parts;
+    unsigned length = parts["length"].as<unsigned>();
+    for (unsigned index = 0; index < length; ++index) {
+      std::string label = "parts[" + std::to_string(index) + "]";
+      val part = parts[index];
+      if (part.typeOf().as<std::string>() != "object" || part.isNull()) {
+        invalidArgument(label + " must be an object", Field::Parts, index);
+      }
+      val id = part["id"];
+      if (id.typeOf().as<std::string>() != "number") {
+        invalidArgument(label + ".id must be the id of an opened document", Field::Source, index);
+      }
+      auto found = documents.find(id.as<std::uint32_t>());
+      if (found == documents.end()) {
+        invalidArgument(label + " is a closed or unknown document", Field::Source, index);
+      }
+      qpdf_node::Part native_part{found->second, std::nullopt};
+      val pages = part["pages"];
+      if (!pages.isUndefined()) {
+        if (pages.typeOf().as<std::string>() != "string") {
+          invalidArgument(label + ".pages must be a string when provided", Field::Pages, index);
+        }
+        native_part.pages = pages.as<std::string>();
+      }
+      native_parts.push_back(std::move(native_part));
+    }
+    return *qpdf_node::assemble(native_parts, std::nullopt);
+  });
+  return toUint8Array(bytes);
 }
 
 std::string qpdfVersion() { return qpdf_node::qpdfVersion(); }
@@ -182,11 +176,8 @@ std::string qpdfVersion() { return qpdf_node::qpdfVersion(); }
 }  // namespace
 
 EMSCRIPTEN_BINDINGS(qpdf_core) {
-  emscripten::class_<PdfDocument>("PdfDocument")
-      .property("pageCount", &PdfDocument::pageCount)
-      .function("extract", &PdfDocument::extract)
-      .function("close", &PdfDocument::close);
-  emscripten::function("openPdf", &openPdf);
-  emscripten::function("mergeBytes", &mergeBytes);
+  emscripten::function("open", &open);
+  emscripten::function("close", &close);
+  emscripten::function("assemble", &assemble);
   emscripten::function("qpdfVersion", &qpdfVersion);
 }

@@ -1,7 +1,7 @@
 // Runs the WebAssembly module under Node.js:
 //   node native/wasm/smoke-test.mjs build/wasm/qpdf-core.mjs
-// It exercises the in-memory workflow (open bytes, extract [3, 1, 2], errors,
-// close) and exits non-zero on any failure.
+// It exercises the in-memory workflow (open bytes, assemble page ranges and
+// merges, errors, close) and exits non-zero on any failure.
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
@@ -56,51 +56,72 @@ function errorFrom(work) {
 }
 
 const all = ["A1", "A2", "A3", "A4"];
-const document = core.openPdf(pdfWithMarkers(all));
-assert.equal(document.pageCount, 4);
+const opened = core.open(pdfWithMarkers(all));
+assert.equal(opened.pageCount, 4);
 
-const output = document.extract([3, 1, 2]);
+const output = core.assemble([{ id: opened.id, pages: "3,1,2" }]);
 assert.ok(output instanceof Uint8Array);
 assert.equal(Buffer.from(output).subarray(0, 5).toString("latin1"), "%PDF-");
 assert.deepEqual(markersIn(output, all), ["A3", "A1", "A2"]);
-const reopened = core.openPdf(output);
+const reopened = core.open(output);
 assert.equal(reopened.pageCount, 3);
-reopened.close();
+core.close(reopened.id);
 
-for (const pages of [[], [0], [5], [1, 1], [1.5], "1"]) {
-  const error = errorFrom(() => document.extract(pages));
-  assert.ok(error instanceof Error, JSON.stringify(pages));
-  assert.equal(error.code, "INVALID_ARGUMENT", JSON.stringify(pages));
+// One page vocabulary: the range grammar, repeats allowed.
+const ranged = core.assemble([{ id: opened.id, pages: "r1,2-3,1" }]);
+assert.deepEqual(markersIn(ranged, all), ["A4", "A2", "A3", "A1"]);
+const repeated = core.open(core.assemble([{ id: opened.id, pages: "2,2,1" }]));
+assert.equal(repeated.pageCount, 3);
+core.close(repeated.id);
+
+// An opened document joins a merge with others, and the same one may appear twice.
+const first = core.open(pdfWithMarkers(["B1", "B2", "B3"]));
+const merged = core.assemble([
+  { id: first.id, pages: "3" },
+  { id: opened.id, pages: "1-2" },
+  { id: first.id, pages: "1" },
+]);
+assert.deepEqual(markersIn(merged, [...all, "B1", "B2", "B3"]), ["B3", "A1", "A2", "B1"]);
+core.close(first.id);
+
+function failure(work, expected) {
+  const error = errorFrom(work);
+  assert.ok(error instanceof Error);
+  for (const [key, value] of Object.entries(expected)) {
+    assert.equal(error[key], value, `${key}: ${error.message}`);
+  }
 }
-const notPdf = errorFrom(() => core.openPdf(new Uint8Array(Buffer.from("not a pdf"))));
-assert.equal(notPdf.code, "OPERATION_FAILED");
 
-const first = pdfWithMarkers(["A1", "A2", "A3"]);
-const second = pdfWithMarkers(["B1", "B2"]);
-const merged = core.mergeBytes([first, { bytes: second, pages: "2,1" }]);
-assert.ok(merged instanceof Uint8Array);
-assert.deepEqual(markersIn(merged, ["A1", "A2", "A3", "B1", "B2"]), ["A1", "A2", "A3", "B2", "B1"]);
-const mergedDocument = core.openPdf(merged);
-assert.equal(mergedDocument.pageCount, 5);
-mergedDocument.close();
-assert.equal(errorFrom(() => core.mergeBytes([])).code, "INVALID_ARGUMENT");
-assert.equal(errorFrom(() => core.mergeBytes("x")).code, "INVALID_ARGUMENT");
-assert.equal(errorFrom(() => core.mergeBytes([first, "x"])).code, "INVALID_ARGUMENT");
-assert.equal(errorFrom(() => core.mergeBytes([new Uint8Array(0)])).code, "INVALID_ARGUMENT");
-assert.equal(
-  errorFrom(() => core.mergeBytes([{ bytes: first, pages: "2-" }])).code,
-  "INVALID_ARGUMENT",
-);
-assert.equal(
-  errorFrom(() => core.mergeBytes([{ bytes: first, pages: "9" }])).code,
-  "OPERATION_FAILED",
-);
-assert.equal(
-  errorFrom(() => core.mergeBytes([first, new Uint8Array(Buffer.from("not a pdf"))])).code,
-  "OPERATION_FAILED",
-);
+failure(() => core.assemble([]), { code: "INVALID_ARGUMENT", field: "parts" });
+failure(() => core.assemble("x"), { code: "INVALID_ARGUMENT", field: "parts" });
+failure(() => core.assemble([{ id: 9999 }]), {
+  code: "INVALID_ARGUMENT",
+  field: "source",
+  partIndex: 0,
+});
+failure(() => core.assemble([{ id: opened.id, pages: "2-" }]), {
+  code: "INVALID_ARGUMENT",
+  field: "pages",
+  partIndex: 0,
+});
+failure(() => core.assemble([{ id: opened.id }, { id: opened.id, pages: "9" }]), {
+  code: "OPERATION_FAILED",
+  field: "pages",
+  partIndex: 1,
+  page: 9,
+  pageCount: 4,
+});
+failure(() => core.open(new Uint8Array(0)), { code: "INVALID_ARGUMENT", field: "source" });
+failure(() => core.open(new Uint8Array(Buffer.from("not a pdf"))), {
+  code: "OPERATION_FAILED",
+  field: "source",
+});
 
-document.close();
-document.close();
-assert.equal(errorFrom(() => document.extract([1])).code, "INVALID_ARGUMENT");
+core.close(opened.id);
+core.close(opened.id);
+failure(() => core.assemble([{ id: opened.id }]), {
+  code: "INVALID_ARGUMENT",
+  field: "source",
+  partIndex: 0,
+});
 console.log(`qpdf ${core.qpdfVersion()} WebAssembly smoke test passed`);

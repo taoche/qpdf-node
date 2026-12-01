@@ -1,8 +1,11 @@
 #include <algorithm>
+#include <atomic>
+#include <filesystem>
 #include <functional>
 #include <mutex>
 #include <new>
 #include <set>
+#include <system_error>
 
 #include <qpdf/Buffer.hh>
 #include <qpdf/PDFVersion.hh>
@@ -16,6 +19,9 @@
 namespace qpdf_node {
 
 Error::Error(ErrorKind kind, const std::string& message) : std::runtime_error(message), kind_(kind) {}
+
+Error::Error(ErrorKind kind, const std::string& message, ErrorDetail detail)
+    : std::runtime_error(message), kind_(kind), detail_(std::move(detail)) {}
 
 namespace internal {
 
@@ -50,8 +56,8 @@ class Document::Impl {
   void loadPages() { pages = QPDFPageDocumentHelper(qpdf).getAllPages(); }
 };
 
-Document::Document(std::unique_ptr<Impl> impl, std::uint32_t page_count)
-    : impl_(std::move(impl)), page_count_(page_count) {}
+Document::Document(std::unique_ptr<Impl> impl, std::uint32_t page_count, std::string path)
+    : impl_(std::move(impl)), page_count_(page_count), path_(std::move(path)) {}
 
 Document::~Document() = default;
 
@@ -75,7 +81,7 @@ std::shared_ptr<Document> Document::openMemory(Bytes bytes, const std::string& p
         password.empty() ? nullptr : password.c_str());
     impl->loadPages();
     auto page_count = static_cast<std::uint32_t>(impl->pages.size());
-    document.reset(new Document(std::move(impl), page_count));
+    document.reset(new Document(std::move(impl), page_count, std::string()));
   });
   return document;
 }
@@ -87,25 +93,18 @@ std::shared_ptr<Document> Document::openFile(const std::string& path, const std:
     impl->qpdf.processFile(path.c_str(), password.empty() ? nullptr : password.c_str());
     impl->loadPages();
     auto page_count = static_cast<std::uint32_t>(impl->pages.size());
-    document.reset(new Document(std::move(impl), page_count));
+    document.reset(new Document(std::move(impl), page_count, path));
   });
   return document;
 }
 
-Bytes Document::extractPages(const std::vector<std::uint32_t>& pages) {
-  std::set<std::uint32_t> seen;
-  for (std::size_t index = 0; index < pages.size(); ++index) {
-    if (!seen.insert(pages[index]).second) {
-      throw Error(
-          ErrorKind::InvalidArgument,
-          "pages must not repeat a page. index=" + std::to_string(index) +
-              ", page=" + std::to_string(pages[index]));
-    }
-  }
-  return assemblePages({PageSelection{shared_from_this(), pages}});
-}
-
 namespace {
+
+// Pages taken from one document, in output order. Pages are 1-based.
+struct PageSelection {
+  std::shared_ptr<Document> document;
+  std::vector<std::uint32_t> pages;
+};
 
 // Checks the selections and locks every distinct document they use. Locks are
 // taken in address order, so two assemblies over the same documents cannot
@@ -148,7 +147,7 @@ std::vector<std::unique_lock<std::mutex>> lockDocuments(const std::vector<PageSe
 // the destination; `collectOutput` runs after the write, still under the locks.
 // qpdf copies pages lazily: stream data is read from the source documents while
 // the output is written, so the source locks are held until the write is done.
-void assemble(
+void writeSelections(
     const std::vector<PageSelection>& selections,
     const std::function<void(QPDFWriter&)>& configureOutput,
     const std::function<void(QPDFWriter&)>& collectOutput) {
@@ -184,70 +183,124 @@ void assemble(
   collectOutput(writer);
 }
 
-}  // namespace
+std::atomic<std::uint64_t> temporary_counter{0};
 
-Bytes assemblePages(const std::vector<PageSelection>& selections) {
+Bytes writeToMemory(const std::vector<PageSelection>& selections) {
   Bytes result;
-  internal::runGuarded([&] {
-    assemble(
-        selections,
-        [](QPDFWriter& writer) { writer.setOutputMemory(); },
-        [&](QPDFWriter& writer) {
-          std::shared_ptr<Buffer> buffer = writer.getBufferSharedPointer();
-          result.assign(buffer->getBuffer(), buffer->getBuffer() + buffer->getSize());
-        });
-  });
+  writeSelections(
+      selections,
+      [](QPDFWriter& writer) { writer.setOutputMemory(); },
+      [&](QPDFWriter& writer) {
+        std::shared_ptr<Buffer> buffer = writer.getBufferSharedPointer();
+        result.assign(buffer->getBuffer(), buffer->getBuffer() + buffer->getSize());
+      });
   return result;
 }
 
-Bytes mergeMemory(std::vector<MemoryMergeInput> inputs) {
-  if (inputs.empty()) {
-    throw Error(ErrorKind::InvalidArgument, "merge requires at least one input. inputs=[]");
-  }
-  std::vector<PageSelection> selections;
-  for (std::size_t index = 0; index < inputs.size(); ++index) {
-    const std::string label = "mergeBytes inputs[" + std::to_string(index) + "]";
-    std::shared_ptr<Document> document;
-    try {
-      document = Document::openMemory(std::move(inputs[index].bytes), "");
-    } catch (const Error& cause) {
-      throw Error(cause.kind(), label + " could not be read: " + cause.what());
+// Writes beside `final_path`, then renames into place, so readers never see a
+// half-written output and a failure never touches an existing file.
+void writeToFile(const std::vector<PageSelection>& selections, const std::string& final_path) {
+  namespace fs = std::filesystem;
+  std::string temporary_path = final_path + ".tmp-" + std::to_string(temporary_counter.fetch_add(1));
+  auto fail = [&](const std::string& message) {
+    return Error(
+        ErrorKind::OperationFailed,
+        message + ". output=" + final_path,
+        ErrorDetail{Field::Output, {}, final_path, {}, {}});
+  };
+  try {
+    writeSelections(
+        selections,
+        [&](QPDFWriter& writer) { writer.setOutputFilename(temporary_path.c_str()); },
+        [](QPDFWriter&) {});
+    std::error_code error;
+    fs::rename(temporary_path, final_path, error);
+    if (error) {
+      throw fail("could not move the output into place: " + error.message());
     }
+  } catch (const Error&) {
+    std::error_code ignored;
+    fs::remove(temporary_path, ignored);
+    throw;
+  } catch (const std::exception& cause) {
+    std::error_code ignored;
+    fs::remove(temporary_path, ignored);
+    throw fail(cause.what());
+  }
+}
+
+[[noreturn]] void rethrowAt(const Error& cause, Field field, std::uint32_t part_index, const std::string& label) {
+  ErrorDetail detail = cause.detail();
+  detail.field = field;
+  detail.part_index = part_index;
+  throw Error(cause.kind(), label + ": " + cause.what(), std::move(detail));
+}
+
+}  // namespace
+
+std::optional<Bytes> assemble(const std::vector<Part>& parts, const std::optional<std::string>& output_path) {
+  namespace fs = std::filesystem;
+  if (parts.empty()) {
+    throw Error(
+        ErrorKind::InvalidArgument,
+        "assemble requires at least one part. parts=[]",
+        ErrorDetail{Field::Parts, {}, {}, {}, {}});
+  }
+
+  std::vector<PageSelection> selections;
+  for (std::uint32_t index = 0; index < parts.size(); ++index) {
+    const Part& part = parts[index];
+    const std::string label = "parts[" + std::to_string(index) + "]";
+    if (!part.document) {
+      throw Error(
+          ErrorKind::InvalidArgument,
+          label + " has no document",
+          ErrorDetail{Field::Source, index, {}, {}, {}});
+    }
+    if (output_path && !part.document->path().empty()) {
+      std::error_code ignored;
+      if (fs::exists(*output_path, ignored) && fs::equivalent(part.document->path(), *output_path, ignored)) {
+        throw Error(
+            ErrorKind::InvalidArgument,
+            label + " is the output file. output=" + *output_path,
+            ErrorDetail{Field::Output, index, *output_path, {}, {}});
+      }
+    }
+
     std::vector<std::uint32_t> pages;
-    if (inputs[index].pages) {
+    if (part.pages) {
       try {
-        pages = inputs[index].pages->resolve(document->pageCount());
+        pages = PageRange::parse(*part.pages).resolve(part.document->pageCount());
       } catch (const Error& cause) {
-        throw Error(cause.kind(), label + ".pages cannot be applied: " + cause.what());
+        rethrowAt(cause, Field::Pages, index, label + ".pages");
       }
     } else {
-      for (std::uint32_t page = 1; page <= document->pageCount(); ++page) {
+      for (std::uint32_t page = 1; page <= part.document->pageCount(); ++page) {
         pages.push_back(page);
       }
     }
     if (!pages.empty()) {
-      selections.push_back(PageSelection{document, pages});
+      selections.push_back(PageSelection{part.document, std::move(pages)});
     }
   }
   if (selections.empty()) {
-    throw Error(ErrorKind::OperationFailed, "merge has no pages to write");
+    throw Error(
+        ErrorKind::OperationFailed,
+        "assemble has no pages to write",
+        ErrorDetail{Field::Parts, {}, {}, {}, {}});
   }
-  return assemblePages(selections);
+
+  std::optional<Bytes> result;
+  internal::runGuarded([&] {
+    if (output_path) {
+      writeToFile(selections, *output_path);
+    } else {
+      result = writeToMemory(selections);
+    }
+  });
+  return result;
 }
 
 std::string qpdfVersion() { return QPDF::QPDFVersion(); }
-
-namespace internal {
-
-void assemblePagesToFile(const std::vector<PageSelection>& selections, const std::string& output_path) {
-  runGuarded([&] {
-    assemble(
-        selections,
-        [&](QPDFWriter& writer) { writer.setOutputFilename(output_path.c_str()); },
-        [](QPDFWriter&) {});
-  });
-}
-
-}  // namespace internal
 
 }  // namespace qpdf_node
