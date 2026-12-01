@@ -186,7 +186,9 @@ class NativeDocument : public Napi::ObjectWrap<NativeDocument> {
           .ThrowAsJavaScriptException();
       return;
     }
-    document_ = *info[0].As<Napi::External<DocumentHandle>>().Data();
+    // Take the reference out of the External so close() really releases the
+    // document (and a file it holds open, which Windows will not let go of).
+    document_ = std::move(*info[0].As<Napi::External<DocumentHandle>>().Data());
     page_count_ = document_->pageCount();
   }
 
