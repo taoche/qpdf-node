@@ -1,6 +1,6 @@
 # Releasing
 
-> **Status: 0.2.3 is the next release.** 0.2.2 reached npm only for the darwin and linux platform
+> **Status: 0.2.4 is the next release.** 0.2.2 reached npm only for the darwin and linux platform
 > packages; the root `qpdf-node` is still at 0.2.1. The Windows package is published as
 > `@taoche/qpdf-node-win32-x64-msvc` because npm rejects the unscoped name on first publish.
 
