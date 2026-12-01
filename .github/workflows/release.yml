@@ -146,14 +146,19 @@ jobs:
         include:
           - target: darwin-arm64
             runner: macos-15
+            package: qpdf-node-darwin-arm64
           - target: darwin-x64
             runner: macos-15-intel
+            package: qpdf-node-darwin-x64
           - target: linux-x64-gnu
             runner: ubuntu-22.04
+            package: qpdf-node-linux-x64-gnu
           - target: linux-arm64-gnu
             runner: ubuntu-22.04-arm
+            package: qpdf-node-linux-arm64-gnu
           - target: win32-x64-msvc
             runner: windows-2022
+            package: "@taoche/qpdf-node-win32-x64-msvc"
     steps:
       - uses: actions/checkout@v4
       # The oldest supported Node.js, with a fresh project that has no build directory.
@@ -168,7 +173,7 @@ jobs:
         run: >
           node scripts/smoke-test-packages.mjs
           --root build/npm/qpdf-node
-          --platform build/npm/qpdf-node-${{ matrix.target }}
+          --platform build/npm/${{ matrix.package }}
 
   publish:
     name: Publish (dry run unless this is a tag push)
