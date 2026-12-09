@@ -73,7 +73,7 @@ try {
     // error.code, error.field ("pages"), error.partIndex (1), error.page (99), error.pageCount
   }
 }
-qpdfVersion(); // "12.4.2"
+qpdfVersion(); // "12.4.3"
 ```
 
 Every function returns a promise and runs its PDF work off the event loop. Paths are strings inside

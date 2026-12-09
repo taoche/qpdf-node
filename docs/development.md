@@ -30,7 +30,7 @@ change a build:
 
 | Dependency    | Version | Commit                                     |
 | ------------- | ------- | ------------------------------------------ |
-| qpdf          | 12.4.2  | `4eba95899886e851cc41d76886483b347612f2a8` |
+| qpdf          | 12.4.3  | `ef1d5e746fff340928cbc8ee4dffe82074abbbc7` |
 | zlib          | 1.3.1   | `51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf` |
 | libjpeg-turbo | 3.1.4.1 | `9217719d3a58633923b096af4c1d50d304768a64` |
 

@@ -148,7 +148,7 @@ struct Part {
 // file a part's document was opened from.
 std::optional<Bytes> assemble(const std::vector<Part>& parts, const std::optional<std::string>& output_path);
 
-// The version of the qpdf library this core was built with, e.g. "12.4.2".
+// The version of the qpdf library this core was built with, e.g. "12.4.3".
 std::string qpdfVersion();
 
 }  // namespace qpdf_node

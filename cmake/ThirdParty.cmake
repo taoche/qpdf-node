@@ -4,7 +4,7 @@
 # -DFETCHCONTENT_SOURCE_DIR_QPDF=<dir> (or _ZLIB) pointing at a checkout of the
 # pinned commit.
 #
-#   qpdf            v12.4.2   Apache-2.0
+#   qpdf            v12.4.3   Apache-2.0
 #   zlib            v1.3.1    zlib license
 #   libjpeg-turbo   3.1.4.1   IJG / BSD-3-Clause / zlib
 #
@@ -23,7 +23,7 @@ FetchContent_Declare(zlib
   EXCLUDE_FROM_ALL)
 FetchContent_Declare(qpdf
   GIT_REPOSITORY https://github.com/qpdf/qpdf.git
-  GIT_TAG 4eba95899886e851cc41d76886483b347612f2a8 # v12.4.2
+  GIT_TAG ef1d5e746fff340928cbc8ee4dffe82074abbbc7 # v12.4.3
   GIT_SHALLOW OFF
   EXCLUDE_FROM_ALL)
 
