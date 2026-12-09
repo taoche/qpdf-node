@@ -74,7 +74,7 @@ class NativePdf implements Pdf {
 
   extract(pages: string | readonly number[]): Promise<Uint8Array> {
     if (this.closed) {
-      return Promise.reject(invalidArgument("extract called on a closed OpenedPdf"));
+      return Promise.reject(invalidArgument("extract called on a closed Pdf"));
     }
     let range: string;
     try {
@@ -353,7 +353,7 @@ export interface SplitPiece {
   label: string;
 }
 
-/** Where a PDF of `pageCount` pages is cut. Pure; shared by {@link split} and `splitPages`. */
+/** Where a PDF of `pageCount` pages is cut. Pure; shared by {@link split}. */
 export function planSplit(pageCount: number, pagesPerFile: number): SplitPiece[] {
   const pieceCount = Math.ceil(pageCount / pagesPerFile);
   const width = String(pagesPerFile === 1 ? pageCount : pieceCount).length;

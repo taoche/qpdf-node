@@ -156,19 +156,6 @@ one page per piece it is the original page number padded to the width of the las
 files instead of holding every piece in memory, loop over `planSplit(pageCount, pagesPerFile)` and
 call `assemble` with `output`.
 
-### Deprecated functions
-
-`merge`, `mergeBytes`, `splitPages` and `pageCount` still work, as thin wrappers over `assemble` and
-`openPdf`, and will be removed in 0.4.
-
-| Instead of                                           | Use                                                                                 |
-| ---------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `merge({ inputs, output, password })`                | `assemble({ parts, output })`, with `{ path, password }` sources                    |
-| `mergeBytes({ inputs })`                             | `assemble({ parts })`                                                               |
-| `splitPages({ input, outputPattern, pagesPerFile })` | `split(...)`, or `planSplit` plus `assemble({ output })` to write files             |
-| `pageCount({ input, password })`                     | `(await openPdf({ path: input, password })).pageCount`, then `close()`              |
-| `pdf.extract([3, 1, 2])`                             | `assemble({ parts: [{ source: pdf, pages: "3,1,2" }] })`; repeats are allowed there |
-
 ### Errors
 
 Every promise rejects with `QpdfError`, which has a `code` and, for native failures, a `cause`:
@@ -219,7 +206,7 @@ synchronous and in memory (no file-system operations). See
 
 Building from source, tests, repository layout and how releases are cut are documented in
 [docs/development.md](https://github.com/taoche/qpdf-node/blob/main/docs/development.md). Release
-notes for each version are on the [GitHub releases](https://github.com/taoche/qpdf-node/releases) page.
+notes are tracked in [CHANGELOG.md](https://github.com/taoche/qpdf-node/blob/main/CHANGELOG.md) and on the [GitHub releases](https://github.com/taoche/qpdf-node/releases) page.
 
 ## License
 

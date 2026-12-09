@@ -58,8 +58,8 @@ native/core/               Shared C++ core (no Node or Emscripten dependency)
   page_range.cc            Page range parser and resolver
 native/node/               N-API addon (node-addon-api): addon.cc, CMakeLists.txt
 native/wasm/               Emscripten module: wasm_bindings.cc, qpdf-worker.mjs, smoke-test.mjs
-packages/node/             The "qpdf-node" TypeScript wrapper (assemble.ts is the public interface, compat.ts the
-                           deprecated pre-0.3 functions; src/native-loader.ts finds the addon) and tests
+packages/node/             The "qpdf-node" TypeScript wrapper (assemble.ts is the public interface;
+                           src/native-loader.ts finds the addon) and tests
 scripts/                   generate-third-party-notices.mjs; release scripts (release-lib, stage-addon,
                            package-platform, package-root, smoke-test-packages, verify-release,
                            publish-packages)

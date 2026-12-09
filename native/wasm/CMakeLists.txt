@@ -1,7 +1,6 @@
 # Emscripten (WebAssembly) module over the same core as the Node addon.
 # Configure with emcmake; see README.md ("WebAssembly build"). Path-based
-# operations (merge, splitPages, pageCount on files) are not exposed: the module
-# only works on bytes in memory.
+# operations are not exposed: the module only works on bytes in memory.
 if(NOT EMSCRIPTEN)
   message(FATAL_ERROR
     "QPDF_NODE_BUILD_WASM needs Emscripten. Configure with: emcmake cmake -S . -B build/wasm")

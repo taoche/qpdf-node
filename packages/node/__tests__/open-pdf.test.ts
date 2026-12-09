@@ -4,7 +4,7 @@ import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 
-import { openPdf, pageCount } from "../src/index";
+import { openPdf } from "../src/index";
 import { rejectionOf } from "./helpers/assertions";
 import {
   makeTempDirectory,
@@ -51,7 +51,12 @@ function fivePagePdf(): Buffer {
 async function pagesIn(bytes: Uint8Array): Promise<number> {
   const path = join(scratch, `check-${Math.random().toString(36).slice(2)}.pdf`);
   writeFileSync(path, bytes);
-  return pageCount({ input: path });
+  const pdf = await openPdf({ path });
+  try {
+    return pdf.pageCount;
+  } finally {
+    await pdf.close();
+  }
 }
 
 /** `qpdf --check`, when a qpdf executable happens to be installed; the addon is the main oracle. */

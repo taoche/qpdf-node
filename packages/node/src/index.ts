@@ -12,13 +12,4 @@ export type {
   SplitOptions,
   SplitPiece,
 } from "./assemble";
-export { merge, mergeBytes, pageCount, splitPages } from "./compat";
-export type {
-  MergeBytesInputOptions,
-  MergeBytesOptions,
-  MergeInputOptions,
-  MergeOptions,
-  PageCountOptions,
-  SplitPagesOptions,
-} from "./compat";
 export { qpdfVersion } from "./version";
