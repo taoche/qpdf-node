@@ -81,9 +81,7 @@ that lists the supported packages.
 
 A release is six packages at one version: the root `qpdf-node` (JavaScript only) and five platform
 packages that each hold one addon, `qpdf-node-darwin-arm64`, `qpdf-node-darwin-x64`,
-`qpdf-node-linux-x64-gnu`, `qpdf-node-linux-arm64-gnu` and `@taoche/qpdf-node-win32-x64-msvc`. The
-Windows package is scoped because npm rejects the unscoped name (HTTP 403, "Package name triggered
-spam detection").
+`qpdf-node-linux-x64-gnu`, `qpdf-node-linux-arm64-gnu` and `qpdf-node-win32-x64-msvc`.
 
 1. Bump `version` in `packages/node/package.json` **and** `project(... VERSION ...)` in
    `CMakeLists.txt`; `pnpm verify:release` checks that they agree with the platform table, the tag and

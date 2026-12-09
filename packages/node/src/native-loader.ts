@@ -17,7 +17,7 @@ const platformPackageNames: Readonly<Record<string, string>> = {
   "darwin-x64": "qpdf-node-darwin-x64",
   "linux-x64-glibc": "qpdf-node-linux-x64-gnu",
   "linux-arm64-glibc": "qpdf-node-linux-arm64-gnu",
-  "win32-x64": "@taoche/qpdf-node-win32-x64-msvc",
+  "win32-x64": "qpdf-node-win32-x64-msvc",
 };
 
 export const supportedPlatformPackages: readonly string[] = Object.values(platformPackageNames);

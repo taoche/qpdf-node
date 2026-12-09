@@ -37,14 +37,7 @@ export const platforms = [
   definePlatform("darwin-x64", "darwin", "x64", null, "macos-15-intel"),
   definePlatform("linux-x64-gnu", "linux", "x64", "glibc", "ubuntu-22.04"),
   definePlatform("linux-arm64-gnu", "linux", "arm64", "glibc", "ubuntu-22.04-arm"),
-  definePlatform(
-    "win32-x64-msvc",
-    "win32",
-    "x64",
-    null,
-    "windows-2022",
-    "@taoche/qpdf-node-win32-x64-msvc",
-  ),
+  definePlatform("win32-x64-msvc", "win32", "x64", null, "windows-2022"),
 ];
 
 export function findPlatform(target) {

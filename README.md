@@ -23,13 +23,13 @@ names the missing package. Reinstall on the target machine. Requires Node.js 20 
 
 ## Supported platforms
 
-| OS / CPU             | Platform package                   | Notes                                                                  |
-| -------------------- | ---------------------------------- | ---------------------------------------------------------------------- |
-| macOS, Apple silicon | `qpdf-node-darwin-arm64`           | macOS 12 or newer.                                                     |
-| macOS, Intel         | `qpdf-node-darwin-x64`             | macOS 12 or newer.                                                     |
-| Linux x64, glibc     | `qpdf-node-linux-x64-gnu`          | glibc 2.35 or newer.                                                   |
-| Linux arm64, glibc   | `qpdf-node-linux-arm64-gnu`        | glibc 2.35 or newer.                                                   |
-| Windows x64          | `@taoche/qpdf-node-win32-x64-msvc` | Needs the Microsoft VC++ runtime. Published under the `@taoche` scope. |
+| OS / CPU             | Platform package            | Notes                             |
+| -------------------- | --------------------------- | --------------------------------- |
+| macOS, Apple silicon | `qpdf-node-darwin-arm64`    | macOS 12 or newer.                |
+| macOS, Intel         | `qpdf-node-darwin-x64`      | macOS 12 or newer.                |
+| Linux x64, glibc     | `qpdf-node-linux-x64-gnu`   | glibc 2.35 or newer.              |
+| Linux arm64, glibc   | `qpdf-node-linux-arm64-gnu` | glibc 2.35 or newer.              |
+| Windows x64          | `qpdf-node-win32-x64-msvc`  | Needs the Microsoft VC++ runtime. |
 
 On Windows, paths with characters outside the system code page are untested.
 
